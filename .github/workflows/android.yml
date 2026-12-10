@@ -45,7 +45,17 @@ jobs:
         run: npm run build
 
       - name: Create the Android project
-        run: test -d android || npx cap add android
+        run: |
+          if [ -d android ]; then
+            echo "The android folder is already there. Skip."
+          else
+            npx cap add android 2>&1 | tee /tmp/cap-add.log
+            status=${PIPESTATUS[0]}
+            if [ "$status" -ne 0 ]; then
+              while IFS= read -r line; do echo "::error::$line"; done < /tmp/cap-add.log
+              exit "$status"
+            fi
+          fi
 
       - name: Copy the web app into the Android project
         run: npx cap sync android
