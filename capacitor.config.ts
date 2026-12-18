@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.canvaseditor.app',
-  appName: 'Canvas Editor',
+  appName: 'PhotoEdit',
   webDir: 'dist',
   android: {
     allowMixedContent: true,

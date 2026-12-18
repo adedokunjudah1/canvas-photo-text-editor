@@ -2,160 +2,482 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8cff'/%3E%3Cpath d='M8 22l5-6 4 4 7-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-    <title>Canvas — Photo &amp; Text Editor</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#141821" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop stop-color='%235b8cff'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M11 24V8h6.2c3.4 0 5.6 2 5.6 5.2 0 3.3-2.2 5.3-5.6 5.3H14V24z' fill='white'/%3E%3C/svg%3E"
+    />
+    <title>PhotoEdit — Graphic design, text editor, Photoshop, illustration &amp; vector software</title>
   </head>
   <body>
     <div id="app">
       <header class="topbar">
-        <div class="brand"><span class="dot"></span> Canvas Editor</div>
+        <div class="brand" title="PhotoEdit — Graphic design, text editor, Photoshop, illustration &amp; vector software">
+          <span class="logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="26" height="26">
+              <defs>
+                <linearGradient id="logo-g" x1="0" y1="0" x2="1" y2="1">
+                  <stop stop-color="#5b8cff" />
+                  <stop offset="1" stop-color="#8b5cf6" />
+                </linearGradient>
+              </defs>
+              <rect width="32" height="32" rx="9" fill="url(#logo-g)" />
+              <path d="M11 24V8h6.2c3.4 0 5.6 2 5.6 5.2 0 3.3-2.2 5.3-5.6 5.3H14V24z" fill="#fff" />
+            </svg>
+          </span>
+          <span class="brand-text">
+            <strong>PhotoEdit</strong>
+            <small>Graphic design · Photo · Text · Vector</small>
+          </span>
+        </div>
+
         <div class="top-actions">
-          <button id="import-image" class="btn">Import image</button>
-          <button id="add-text" class="btn">Add text</button>
-          <button id="undo" class="btn ghost" title="Undo">Undo</button>
-          <button id="redo" class="btn ghost" title="Redo">Redo</button>
-          <button id="export-png" class="btn primary">Export PNG</button>
-          <button id="export-jpg" class="btn ghost">JPG</button>
-          <input id="file-input" type="file" accept="image/*" hidden />
+          <button id="import-image" class="btn" title="Import an image (PNG, JPG, WebP)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="M21 16l-5-5-9 9" /></svg>
+            <span class="btn-label">Import</span>
+          </button>
+          <button id="add-text" class="btn" title="Add a text object">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M12 5v14" /></svg>
+            <span class="btn-label">Text</span>
+          </button>
+          <span class="top-divider" aria-hidden="true"></span>
+          <button id="undo" class="btn icon" title="Undo (Ctrl+Z)" aria-label="Undo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6L4 10l4 4" /><path d="M4 10h9a6 6 0 1 1 0 12h-2" /></svg>
+          </button>
+          <button id="redo" class="btn icon" title="Redo (Ctrl+Y)" aria-label="Redo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 6l4 4-4 4" /><path d="M20 10h-9a6 6 0 1 0 0 12h2" /></svg>
+          </button>
+          <details class="menu" id="export-menu">
+            <summary class="btn primary" title="Export your design">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M4 19h16" /></svg>
+              <span class="btn-label">Export</span>
+            </summary>
+            <div class="menu-list" role="menu">
+              <button type="button" data-export="png" role="menuitem"><strong>PNG</strong><small>Transparent background</small></button>
+              <button type="button" data-export="jpg" role="menuitem"><strong>JPG</strong><small>Small file, white background</small></button>
+              <button type="button" data-export="svg" role="menuitem"><strong>SVG</strong><small>Vector file for print &amp; web</small></button>
+            </div>
+          </details>
         </div>
       </header>
 
       <main class="workspace">
-        <aside class="panel left">
-          <section class="group" id="tool-group">
-            <h3>Tools</h3>
-            <div class="tool-grid">
-              <button class="tool active" data-tool="select">Move</button>
-              <button class="tool" data-tool="text">Text</button>
-              <button class="tool" data-tool="crop">Crop</button>
-            </div>
-            <p class="hint" id="tool-hint">Drag the image or text. Use the handles to resize.</p>
-          </section>
-
-          <section class="group">
-            <h3>Canvas</h3>
-            <label class="row">Background
-              <input type="color" id="bg-color" value="#ffffff" />
-            </label>
-            <label class="row">Width
-              <input type="number" id="canvas-w" min="100" max="4000" value="1000" />
-            </label>
-            <label class="row">Height
-              <input type="number" id="canvas-h" min="100" max="4000" value="720" />
-            </label>
-            <button class="btn small" id="resize-canvas">Apply size</button>
-          </section>
-
-          <section class="group">
-            <h3>Align</h3>
-            <div class="align-grid">
-              <button class="icon-btn" data-align="left" title="Align left">⇤</button>
-              <button class="icon-btn" data-align="hcenter" title="Align center">↔</button>
-              <button class="icon-btn" data-align="right" title="Align right">⇥</button>
-              <button class="icon-btn" data-align="top" title="Align top">⇧</button>
-              <button class="icon-btn" data-align="vcenter" title="Align middle">↕</button>
-              <button class="icon-btn" data-align="bottom" title="Align bottom">⇩</button>
-            </div>
-            <div class="btn-row">
-              <button class="btn small" id="bring-front">Front</button>
-              <button class="btn small" id="send-back">Back</button>
-              <button class="btn small danger" id="delete-obj">Delete</button>
-            </div>
-          </section>
-        </aside>
+        <nav class="toolrail" id="toolrail" aria-label="Tools">
+          <button class="tool active" data-tool="select" title="Select and move (V)" aria-label="Select and move">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6.2 1.6L10 19z" /></svg>
+            <span>Select</span>
+          </button>
+          <button class="tool" data-tool="text" title="Text: tap the canvas to place text (T)" aria-label="Text">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M12 5v14" /></svg>
+            <span>Text</span>
+          </button>
+          <button class="tool" data-tool="pen" title="Pen: tap points to draw a curve (P)" aria-label="Pen">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1L19 8.5 15.5 5 5 15.5z" /><path d="M13.5 7l3.5 3.5" /></svg>
+            <span>Pen</span>
+          </button>
+          <button class="tool" data-tool="brush" title="Freehand brush (B)" aria-label="Freehand brush">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3.5 0 5.5-1 6.5-4l8-9-3-3-9 8C4 13 3 15 4 20z" /></svg>
+            <span>Brush</span>
+          </button>
+          <button class="tool" data-tool="rect" title="Rectangle: drag on the canvas (R)" aria-label="Rectangle">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" /></svg>
+            <span>Rect</span>
+          </button>
+          <button class="tool" data-tool="ellipse" title="Ellipse: drag on the canvas (E)" aria-label="Ellipse">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="8.5" ry="6.5" /></svg>
+            <span>Ellipse</span>
+          </button>
+          <button class="tool" data-tool="triangle" title="Triangle: drag on the canvas" aria-label="Triangle">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z" /></svg>
+            <span>Triangle</span>
+          </button>
+          <button class="tool" data-tool="line" title="Line: drag on the canvas (L)" aria-label="Line">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20L20 4" /></svg>
+            <span>Line</span>
+          </button>
+          <button class="tool" data-tool="star" title="Star: drag on the canvas (S)" aria-label="Star">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.7 6.2.7-4.6 4.2 1.3 6-5.5-3.2L6.5 19.6 7.8 13.6 3.2 9.4l6.2-.7z" /></svg>
+            <span>Star</span>
+          </button>
+          <button class="tool" data-tool="crop" title="Crop canvas (C)" aria-label="Crop">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v14h14M3 7h14v14" /></svg>
+            <span>Crop</span>
+          </button>
+        </nav>
 
         <section class="stage">
           <div class="canvas-wrap" id="canvas-wrap">
             <canvas id="editor-canvas"></canvas>
           </div>
-          <div class="statusbar">
-            <span id="status">No image loaded. Click “Import image”.</span>
-          </div>
+          <footer class="statusbar">
+            <span id="status">Loading PhotoEdit…</span>
+            <div class="zoom" aria-label="Zoom controls">
+              <button id="zoom-out" class="zoom-btn" title="Zoom out (−)" aria-label="Zoom out">−</button>
+              <button id="zoom-label" class="zoom-label" title="Fit to screen (0)">Fit</button>
+              <button id="zoom-in" class="zoom-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+            </div>
+          </footer>
         </section>
 
-        <aside class="panel right">
-          <section class="group">
-            <h3>Colors</h3>
-            <div class="swatches" id="swatches"></div>
-            <label class="row">Fill
-              <input type="color" id="fill-color" value="#111827" />
-            </label>
-            <label class="row">Stroke
-              <input type="color" id="stroke-color" value="#000000" />
-            </label>
-            <label class="row">Stroke width
-              <input type="range" id="stroke-width" min="0" max="20" step="1" value="0" />
-            </label>
-          </section>
+        <aside class="inspector" id="inspector" aria-label="Properties">
+          <div class="sheet-head">
+            <strong id="sheet-title">Style</strong>
+            <button id="sheet-close" class="sheet-close" aria-label="Close panel" title="Close panel">✕</button>
+          </div>
+          <nav class="tabs" id="panel-tabs" aria-label="Panels">
+            <button class="tab-btn active" data-tab="style">Style</button>
+            <button class="tab-btn" data-tab="text">Text</button>
+            <button class="tab-btn" data-tab="layers">Layers</button>
+            <button class="tab-btn" data-tab="filters">Filters</button>
+            <button class="tab-btn" data-tab="canvas">Canvas</button>
+          </nav>
 
-          <section class="group" id="text-group">
-            <h3>Text</h3>
-            <label class="row">Font
-              <select id="font-family">
-                <option value="Inter, Helvetica, Arial, sans-serif">Inter</option>
-                <option value="Georgia, serif">Georgia</option>
-                <option value="'Times New Roman', serif">Times</option>
-                <option value="'Courier New', monospace">Courier</option>
-                <option value="'Trebuchet MS', sans-serif">Trebuchet</option>
-                <option value="Impact, sans-serif">Impact</option>
-                <option value="Verdana, sans-serif">Verdana</option>
-              </select>
-            </label>
-            <label class="row">Size
-              <input type="number" id="font-size" min="8" max="400" value="48" />
-            </label>
-            <div class="style-row">
-              <button class="style-btn" id="bold" title="Bold"><b>B</b></button>
-              <button class="style-btn" id="italic" title="Italic"><i>I</i></button>
-              <button class="style-btn" id="underline" title="Underline"><u>U</u></button>
-              <button class="style-btn" id="text-align" title="Text align left">≡</button>
-            </div>
-            <label class="row">Spacing
-              <input type="range" id="char-spacing" min="-100" max="800" step="10" value="0" />
-            </label>
-          </section>
+          <div class="panels">
+            <!-- Style -->
+            <section class="tab-panel active" data-panel="style">
+              <div class="sec">
+                <h4>Fill</h4>
+                <label class="row">
+                  <span>Color</span>
+                  <span class="inline">
+                    <button class="mini" id="fill-none" title="Remove fill" aria-label="Remove fill">∅</button>
+                    <input type="color" id="fill-color" value="#3b82f6" aria-label="Fill color" />
+                  </span>
+                </label>
+                <div class="swatches" id="swatches" aria-label="Color palette"></div>
+              </div>
 
-          <section class="group">
-            <h3>Opacity</h3>
-            <label class="row">Object
-              <input type="range" id="opacity" min="0" max="100" step="1" value="100" />
-            </label>
-            <span class="value" id="opacity-value">100%</span>
-          </section>
+              <div class="sec">
+                <div class="sec-head">
+                  <h4>Gradients</h4>
+                  <label class="check-inline"><input type="checkbox" id="gradient-radial" /> Radial</label>
+                </div>
+                <div class="gradients" id="gradients" aria-label="Gradient fills"></div>
+              </div>
 
-          <section class="group" id="filter-group">
-            <h3>Filters</h3>
-            <div class="filter-grid" id="filter-grid">
-              <button class="chip" data-filter="none">Original</button>
-              <button class="chip" data-filter="grayscale">B&amp;W</button>
-              <button class="chip" data-filter="sepia">Sepia</button>
-              <button class="chip" data-filter="vintage">Vintage</button>
-              <button class="chip" data-filter="invert">Invert</button>
-              <button class="chip" data-filter="brownie">Brownie</button>
-            </div>
-            <label class="row">Brightness
-              <input type="range" id="brightness" min="-100" max="100" step="1" value="0" />
-            </label>
-            <label class="row">Contrast
-              <input type="range" id="contrast" min="-100" max="100" step="1" value="0" />
-            </label>
-            <label class="row">Saturation
-              <input type="range" id="saturation" min="-100" max="100" step="1" value="0" />
-            </label>
-            <label class="row">Blur
-              <input type="range" id="blur" min="0" max="100" step="1" value="0" />
-            </label>
-            <button class="btn small" id="reset-filters">Reset filters</button>
-          </section>
+              <div class="sec">
+                <h4>Stroke</h4>
+                <label class="row">
+                  <span>Color</span>
+                  <span class="inline">
+                    <button class="mini" id="stroke-none" title="Remove stroke" aria-label="Remove stroke">∅</button>
+                    <input type="color" id="stroke-color" value="#111827" aria-label="Stroke color" />
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Width</span>
+                  <span class="inline">
+                    <input type="range" id="stroke-width" min="0" max="40" step="1" value="0" aria-label="Stroke width" />
+                    <output class="val" id="stroke-width-val">0</output>
+                  </span>
+                </label>
+              </div>
+
+              <div class="sec">
+                <h4>Opacity &amp; corner radius</h4>
+                <label class="row">
+                  <span>Opacity</span>
+                  <span class="inline">
+                    <input type="range" id="opacity" min="0" max="100" step="1" value="100" aria-label="Opacity" />
+                    <output class="val" id="opacity-value">100%</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Radius</span>
+                  <span class="inline">
+                    <input type="range" id="radius" min="0" max="160" step="1" value="0" aria-label="Corner radius" />
+                    <output class="val" id="radius-value">0</output>
+                  </span>
+                </label>
+              </div>
+
+              <div class="sec">
+                <h4>Shadow</h4>
+                <div class="seg" role="group" aria-label="Shadow presets">
+                  <button type="button" class="act" data-shadow="none">None</button>
+                  <button type="button" class="act" data-shadow="soft">Soft</button>
+                  <button type="button" class="act" data-shadow="medium">Medium</button>
+                  <button type="button" class="act" data-shadow="hard">Hard</button>
+                </div>
+                <button type="button" class="act wide" data-shadow="glow">Glow shadow</button>
+              </div>
+
+              <div class="sec">
+                <h4>Transform</h4>
+                <div class="seg3">
+                  <button type="button" class="act" data-transform="rotate-l" title="Rotate 90° left">⟲ Rotate L</button>
+                  <button type="button" class="act" data-transform="rotate-r" title="Rotate 90° right">⟳ Rotate R</button>
+                  <button type="button" class="act" data-transform="flip-h" title="Flip horizontal">⇆ Flip H</button>
+                  <button type="button" class="act" data-transform="flip-v" title="Flip vertical">⇅ Flip V</button>
+                  <button type="button" class="act" data-transform="duplicate" title="Duplicate (Ctrl+D)">⧉ Duplicate</button>
+                  <button type="button" class="act danger" data-transform="delete" title="Delete (Delete key)">✕ Delete</button>
+                </div>
+              </div>
+
+              <div class="sec">
+                <h4>Arrange &amp; align</h4>
+                <div class="seg4">
+                  <button type="button" class="act" data-arrange="front" title="Bring to front">Front</button>
+                  <button type="button" class="act" data-arrange="forward" title="Bring forward">Forward</button>
+                  <button type="button" class="act" data-arrange="backward" title="Send backward">Backward</button>
+                  <button type="button" class="act" data-arrange="back" title="Send to back">Back</button>
+                </div>
+                <div class="seg4 spaced">
+                  <button type="button" class="act" id="group" title="Group selected objects (Ctrl+G)">Group</button>
+                  <button type="button" class="act" id="ungroup" title="Ungroup (Ctrl+Shift+G)">Ungroup</button>
+                  <button type="button" class="act" id="lock" title="Lock or unlock selected objects">Lock</button>
+                  <button type="button" class="act" id="select-all" title="Select all objects (Ctrl+A)">All</button>
+                </div>
+                <div class="seg3 align">
+                  <button type="button" class="act" data-align="left" title="Align left">⇤ Left</button>
+                  <button type="button" class="act" data-align="hcenter" title="Align horizontal center">↔ Center</button>
+                  <button type="button" class="act" data-align="right" title="Align right">⇥ Right</button>
+                  <button type="button" class="act" data-align="top" title="Align top">⇧ Top</button>
+                  <button type="button" class="act" data-align="vcenter" title="Align vertical middle">↕ Middle</button>
+                  <button type="button" class="act" data-align="bottom" title="Align bottom">⇩ Bottom</button>
+                </div>
+                <label class="check-row">
+                  <input type="checkbox" id="snap" checked />
+                  <span>Snap to canvas edges and center</span>
+                </label>
+                <p class="hint">Single object aligns to the canvas. Select two or more objects to align them to each other.</p>
+              </div>
+            </section>
+
+            <!-- Text -->
+            <section class="tab-panel" data-panel="text">
+              <div class="sec">
+                <h4>Add text</h4>
+                <div class="seg2">
+                  <button type="button" class="act" id="text-heading">Add heading</button>
+                  <button type="button" class="act" id="text-body">Add body text</button>
+                </div>
+                <p class="hint">Double-tap a text object on the canvas to edit its words.</p>
+              </div>
+
+              <div class="sec" id="text-props">
+                <h4>Typography</h4>
+                <label class="row">
+                  <span>Font</span>
+                  <select id="font-family" aria-label="Font family">
+                    <option value="Inter, system-ui, Arial, sans-serif">Inter / Sans</option>
+                    <option value="Georgia, 'Times New Roman', serif">Georgia</option>
+                    <option value="'Times New Roman', Times, serif">Times</option>
+                    <option value="Arial, Helvetica, sans-serif">Arial</option>
+                    <option value="Verdana, Geneva, sans-serif">Verdana</option>
+                    <option value="'Trebuchet MS', sans-serif">Trebuchet</option>
+                    <option value="'Courier New', monospace">Courier</option>
+                    <option value="Impact, Charcoal, sans-serif">Impact</option>
+                    <option value="cursive">Cursive</option>
+                  </select>
+                </label>
+                <label class="row">
+                  <span>Size</span>
+                  <span class="inline">
+                    <input type="range" id="font-size-range" min="8" max="240" step="1" value="48" aria-label="Font size slider" />
+                    <input type="number" id="font-size" class="num" min="8" max="600" step="1" value="48" aria-label="Font size" />
+                  </span>
+                </label>
+                <div class="seg5">
+                  <button type="button" class="act style-b" id="bold" title="Bold"><b>B</b></button>
+                  <button type="button" class="act style-i" id="italic" title="Italic"><i>I</i></button>
+                  <button type="button" class="act style-u" id="underline" title="Underline"><u>U</u></button>
+                  <button type="button" class="act" id="uppercase" title="UPPERCASE">AA</button>
+                  <button type="button" class="act" id="text-case" title="Change text to uppercase or lowercase">Aa</button>
+                </div>
+                <div class="seg4 spaced">
+                  <button type="button" class="act" data-talign="left" title="Align left">Left</button>
+                  <button type="button" class="act" data-talign="center" title="Align center">Center</button>
+                  <button type="button" class="act" data-talign="right" title="Align right">Right</button>
+                  <button type="button" class="act" data-talign="justify" title="Justify">Justify</button>
+                </div>
+                <label class="row">
+                  <span>Line height</span>
+                  <span class="inline">
+                    <input type="range" id="line-height" min="0.8" max="2.4" step="0.05" value="1.16" aria-label="Line height" />
+                    <output class="val" id="line-height-val">1.16</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Spacing</span>
+                  <span class="inline">
+                    <input type="range" id="char-spacing" min="-50" max="500" step="10" value="0" aria-label="Letter spacing" />
+                    <output class="val" id="char-spacing-val">0</output>
+                  </span>
+                </label>
+                <p class="hint" id="text-hint">Select a text object to change its font and style.</p>
+              </div>
+            </section>
+
+            <!-- Layers -->
+            <section class="tab-panel" data-panel="layers">
+              <div class="sec">
+                <h4>Objects <span class="count" id="layers-count"></span></h4>
+                <p class="hint">The top row is in front. Tap a row to select the object. Use the buttons to reorder, hide or lock it.</p>
+                <div class="layers" id="layers"></div>
+              </div>
+            </section>
+
+            <!-- Filters -->
+            <section class="tab-panel" data-panel="filters">
+              <div class="sec">
+                <h4>Photo filters</h4>
+                <p class="hint" id="filter-hint">Select one photo on the canvas to use filters.</p>
+                <div class="filter-grid" id="filter-presets"></div>
+              </div>
+              <div class="sec">
+                <h4>Adjustments</h4>
+                <label class="row">
+                  <span>Brightness</span>
+                  <span class="inline">
+                    <input type="range" id="f-brightness" min="-100" max="100" step="1" value="0" />
+                    <output class="val" id="f-brightness-val">0</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Contrast</span>
+                  <span class="inline">
+                    <input type="range" id="f-contrast" min="-100" max="100" step="1" value="0" />
+                    <output class="val" id="f-contrast-val">0</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Saturation</span>
+                  <span class="inline">
+                    <input type="range" id="f-saturation" min="-100" max="100" step="1" value="0" />
+                    <output class="val" id="f-saturation-val">0</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Vibrance</span>
+                  <span class="inline">
+                    <input type="range" id="f-vibrance" min="-100" max="100" step="1" value="0" />
+                    <output class="val" id="f-vibrance-val">0</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Hue</span>
+                  <span class="inline">
+                    <input type="range" id="f-hue" min="-180" max="180" step="1" value="0" />
+                    <output class="val" id="f-hue-val">0°</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Blur</span>
+                  <span class="inline">
+                    <input type="range" id="f-blur" min="0" max="100" step="1" value="0" />
+                    <output class="val" id="f-blur-val">0</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Pixelate</span>
+                  <span class="inline">
+                    <input type="range" id="f-pixelate" min="0" max="60" step="1" value="0" />
+                    <output class="val" id="f-pixelate-val">0</output>
+                  </span>
+                </label>
+                <button type="button" class="btn small wide" id="reset-filters">Reset filters</button>
+              </div>
+            </section>
+
+            <!-- Canvas -->
+            <section class="tab-panel" data-panel="canvas">
+              <div class="sec">
+                <h4>Canvas size</h4>
+                <label class="row">
+                  <span>Preset</span>
+                  <select id="canvas-preset" aria-label="Canvas size preset">
+                    <option value="custom">Custom</option>
+                    <option value="1080x1080">Square · 1080 × 1080</option>
+                    <option value="1080x1350">Portrait post · 1080 × 1350</option>
+                    <option value="1080x1920">Story · 1080 × 1920</option>
+                    <option value="1920x1080">HD landscape · 1920 × 1080</option>
+                    <option value="1600x900">Presentation · 1600 × 900</option>
+                    <option value="2480x3508">A4 print · 2480 × 3508</option>
+                    <option value="1050x600">Business card · 1050 × 600</option>
+                  </select>
+                </label>
+                <div class="size-row">
+                  <label><span>Width</span><input type="number" id="canvas-w" class="num" min="64" max="4096" value="1080" /></label>
+                  <label><span>Height</span><input type="number" id="canvas-h" class="num" min="64" max="4096" value="1080" /></label>
+                  <button type="button" class="btn small primary" id="resize-canvas">Apply</button>
+                </div>
+                <label class="row">
+                  <span>Background</span>
+                  <span class="inline">
+                    <input type="color" id="bg-color" value="#ffffff" aria-label="Canvas background color" />
+                  </span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="bg-transparent" />
+                  <span>Transparent background (PNG and SVG)</span>
+                </label>
+              </div>
+
+              <div class="sec">
+                <h4>Project</h4>
+                <div class="seg2">
+                  <button type="button" class="act" id="save-project">Save project</button>
+                  <button type="button" class="act" id="open-project">Open project</button>
+                </div>
+                <button type="button" class="btn small wide danger spaced" id="new-document">New empty document</button>
+                <p class="hint">A project file keeps your layers, text and filters so you can edit them again later.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Export</h4>
+                <label class="row">
+                  <span>Resolution</span>
+                  <select id="export-scale" aria-label="Export scale">
+                    <option value="1">1× · screen size</option>
+                    <option value="2">2× · high quality</option>
+                    <option value="3">3× · print quality</option>
+                  </select>
+                </label>
+                <div class="seg3">
+                  <button type="button" class="act" id="export-png">PNG</button>
+                  <button type="button" class="act" id="export-jpg">JPG</button>
+                  <button type="button" class="act" id="export-svg">SVG</button>
+                </div>
+                <p class="hint">On Android, Export opens the share sheet. Pick Files, Photos or Google Drive to save the file.</p>
+              </div>
+            </section>
+          </div>
         </aside>
       </main>
 
-      <div class="crop-bar" id="crop-bar" hidden>
-        <span>Drag a box on the image, then apply.</span>
-        <button class="btn primary" id="apply-crop">Apply crop</button>
-        <button class="btn ghost" id="cancel-crop">Cancel</button>
+      <nav class="mobile-dock" id="mobile-dock" aria-label="Panels">
+        <button type="button" data-tab="style" class="active">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 0 16z" /></svg>
+          <span>Style</span>
+        </button>
+        <button type="button" data-tab="text">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M12 5v14" /></svg>
+          <span>Text</span>
+        </button>
+        <button type="button" data-tab="layers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z" /><path d="M3 13l9 5 9-5" /></svg>
+          <span>Layers</span>
+        </button>
+        <button type="button" data-tab="filters">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="5" /><circle cx="15" cy="15" r="5" /></svg>
+          <span>Filters</span>
+        </button>
+        <button type="button" data-tab="canvas">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 10h16M10 4v16" /></svg>
+          <span>Canvas</span>
+        </button>
+      </nav>
+
+      <div class="action-bar" id="action-bar" hidden>
+        <span id="action-text">Drag a box on the canvas, then press Apply crop.</span>
+        <button type="button" class="btn primary small" id="action-apply">Apply crop</button>
+        <button type="button" class="btn small" id="action-cancel">Cancel</button>
       </div>
+
+      <input id="file-input" type="file" accept="image/*" multiple hidden />
+      <input id="project-input" type="file" accept=".json,application/json" hidden />
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
