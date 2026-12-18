@@ -1,868 +1,1005 @@
 import './style.css';
+import { Capacitor } from '@capacitor/core';
+import { ActiveSelection, FabricImage, Group, IText, Rect, type FabricObject } from 'fabric';
 import {
-  Canvas,
-  FabricImage,
-  FabricText,
-  Rect,
-  filters,
-  FabricObject,
-  setFilterBackend,
-  Canvas2dFilterBackend,
-} from 'fabric';
+  Editor,
+  type ActionBarState,
+  type FilterPreset,
+  type FilterState,
+  type ShadowPreset,
+  type ToolId,
+} from './editor';
 
-type Preset = 'none' | 'grayscale' | 'sepia' | 'vintage' | 'invert' | 'brownie';
-
-interface FilterState {
-  preset: Preset;
-  brightness: number;
-  contrast: number;
-  saturation: number;
-  blur: number;
-}
-
-const DEFAULT_FILTERS: FilterState = {
-  preset: 'none',
-  brightness: 0,
-  contrast: 0,
-  saturation: 0,
-  blur: 0,
-};
+/* ------------------------------------------------------------------ */
+/* DOM helpers                                                         */
+/* ------------------------------------------------------------------ */
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector(sel);
   if (!el) throw new Error(`Missing element: ${sel}`);
   return el as T;
 };
+const $$ = <T extends HTMLElement = HTMLElement>(sel: string): T[] =>
+  Array.from(document.querySelectorAll<T>(sel));
+
+type PanelName = 'style' | 'text' | 'layers' | 'filters' | 'canvas';
+const PANEL_TITLES: Record<PanelName, string> = {
+  style: 'Style',
+  text: 'Text',
+  layers: 'Layers',
+  filters: 'Filters',
+  canvas: 'Canvas',
+};
+
+const PALETTE = [
+  '#111827', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#eab308', '#84cc16', '#22c55e',
+  '#10b981', '#14b8a6', '#06b6d4', '#0ea5e9', '#3b82f6', '#6366f1', '#8b5cf6', '#a855f7',
+  '#d946ef', '#ec4899', '#f43f5e', '#78716c', '#a8a29e', '#d6d3d1', '#1e293b', '#000000',
+];
+
+const GRADIENTS = [
+  { name: 'Ocean', from: '#2563eb', to: '#22d3ee' },
+  { name: 'Sunset', from: '#f97316', to: '#db2777' },
+  { name: 'Violet', from: '#7c3aed', to: '#ec4899' },
+  { name: 'Mint', from: '#10b981', to: '#a3e635' },
+  { name: 'Gold', from: '#f59e0b', to: '#fde68a' },
+  { name: 'Fire', from: '#dc2626', to: '#f59e0b' },
+  { name: 'Steel', from: '#0f172a', to: '#64748b' },
+  { name: 'Candy', from: '#ec4899', to: '#f9a8d4' },
+];
+
+const FILTER_PRESETS: { id: FilterPreset; label: string }[] = [
+  { id: 'none', label: 'Original' },
+  { id: 'grayscale', label: 'B & W' },
+  { id: 'sepia', label: 'Sepia' },
+  { id: 'vintage', label: 'Vintage' },
+  { id: 'invert', label: 'Invert' },
+  { id: 'brownie', label: 'Brownie' },
+  { id: 'vivid', label: 'Vivid' },
+  { id: 'fade', label: 'Fade' },
+  { id: 'drama', label: 'Drama' },
+];
+
+type NumericFilterKey = Exclude<keyof FilterState, 'preset'>;
+const FILTER_KEYS: { key: NumericFilterKey; unit: string }[] = [
+  { key: 'brightness', unit: '' },
+  { key: 'contrast', unit: '' },
+  { key: 'saturation', unit: '' },
+  { key: 'vibrance', unit: '' },
+  { key: 'hue', unit: '°' },
+  { key: 'blur', unit: '' },
+  { key: 'pixelate', unit: '' },
+];
+
+const CANVAS_PRESETS: Record<string, [number, number]> = {
+  '1080x1080': [1080, 1080],
+  '1080x1350': [1080, 1350],
+  '1080x1920': [1080, 1920],
+  '1920x1080': [1920, 1080],
+  '1600x900': [1600, 900],
+  '2480x3508': [2480, 3508],
+  '1050x600': [1050, 600],
+};
+
+const EYE_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
+const EYE_OFF_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16M9.6 5.8A10.6 10.6 0 0 1 12 5.5c6.5 0 10 6.5 10 6.5a17 17 0 0 1-3.2 4M6.1 8.2A16.5 16.5 0 0 0 2 12s3.5 6.5 10 6.5c1.3 0 2.5-.2 3.6-.6"/></svg>';
+const LOCK_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+const UNLOCK_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>';
 
 /* ------------------------------------------------------------------ */
-/* Canvas                                                              */
+/* Editor                                                              */
 /* ------------------------------------------------------------------ */
-
-const canvas = new Canvas('editor-canvas', {
-  width: 1000,
-  height: 720,
-  backgroundColor: '#ffffff',
-  preserveObjectStacking: true,
-  selectionColor: 'rgba(91,140,255,0.12)',
-  selectionBorderColor: '#5b8cff',
-  selectionLineWidth: 1,
-});
 
 const wrap = $('#canvas-wrap');
-const statusEl = $('#status');
+const editor = new Editor($('#editor-canvas') as unknown as HTMLCanvasElement, wrap);
 
-// The CPU filter path is reliable for any image size in every browser.
-setFilterBackend(new Canvas2dFilterBackend());
+let currentPanel: PanelName = 'style';
+let activeAction: ActionBarState | null = null;
 
-// Keep filter settings in the saved JSON so undo/redo restores them.
-FabricObject.customProperties = ['filterState'];
-
-let tool: 'select' | 'text' | 'crop' = 'select';
-let restoring = false;
-
-/* ------------------------------------------------------------------ */
-/* Helpers                                                             */
-/* ------------------------------------------------------------------ */
+const isMobile = () => window.matchMedia('(max-width: 760px)').matches;
 
 function setStatus(text: string) {
-  statusEl.textContent = text;
+  $('#status').textContent = text;
 }
 
-function activeObject(): FabricObject | null {
-  return (canvas.getActiveObject() as FabricObject | undefined) ?? null;
-}
-
-function activeText(): FabricText | null {
-  const obj = activeObject();
-  return obj instanceof FabricText ? obj : null;
-}
-
-function activeImage(): FabricImage | null {
-  const obj = activeObject();
-  return obj instanceof FabricImage ? obj : null;
-}
-
-function fitCanvas() {
-  const cw = canvas.width;
-  const ch = canvas.height;
-  const availW = Math.max(120, wrap.clientWidth - 52);
-  const availH = Math.max(120, wrap.clientHeight - 52);
-  const scale = Math.min(1, availW / cw, availH / ch);
-  canvas.setDimensions(
-    { width: Math.round(cw * scale), height: Math.round(ch * scale) },
-    { cssOnly: true },
-  );
-  canvas.requestRenderAll();
-}
-
-function objectLabel(obj: FabricObject): string {
-  if (obj instanceof FabricImage) return 'image';
-  if (obj instanceof FabricText) return 'text';
-  return obj.type?.toString().toLowerCase() || 'object';
-}
-
-/* ------------------------------------------------------------------ */
-/* History                                                             */
-/* ------------------------------------------------------------------ */
-
-interface HistoryEntry {
-  json: string;
-  width: number;
-  height: number;
-}
-
-let history: HistoryEntry[] = [];
-let historyIndex = -1;
-let historyTimer: number | undefined;
-
-function pushHistory() {
-  if (restoring) return;
-  const json = JSON.stringify(canvas.toJSON());
-  const current = history[historyIndex];
-  // A canvas resize changes the width and height only, not the JSON.
-  if (current && current.json === json && current.width === canvas.width && current.height === canvas.height)
-    return;
-  history = history.slice(0, historyIndex + 1);
-  history.push({ json, width: canvas.width, height: canvas.height });
-  if (history.length > 25) history.shift();
-  historyIndex = history.length - 1;
-  updateHistoryButtons();
-}
-
-function queueHistory() {
-  window.clearTimeout(historyTimer);
-  historyTimer = window.setTimeout(pushHistory, 250);
-}
-
-async function restore(entry: HistoryEntry) {
-  restoring = true;
-  try {
-    canvas.setDimensions({ width: entry.width, height: entry.height });
-    await canvas.loadFromJSON(entry.json);
-    canvas.getObjects().forEach((obj) => {
-      if (obj instanceof FabricImage && (obj as any).filterState) {
-        applyFilters(obj);
-      }
-    });
-    canvas.requestRenderAll();
-    fitCanvas();
-    syncUI();
-  } finally {
-    restoring = false;
-  }
-}
-
-async function undo() {
-  if (historyIndex <= 0) return;
-  historyIndex -= 1;
-  await restore(history[historyIndex]);
-  updateHistoryButtons();
-  setStatus('Undo');
-}
-
-async function redo() {
-  if (historyIndex >= history.length - 1) return;
-  historyIndex += 1;
-  await restore(history[historyIndex]);
-  updateHistoryButtons();
-  setStatus('Redo');
-}
-
-function updateHistoryButtons() {
-  ($('#undo') as HTMLButtonElement).disabled = historyIndex <= 0;
-  ($('#redo') as HTMLButtonElement).disabled = historyIndex >= history.length - 1;
-}
-
-/* ------------------------------------------------------------------ */
-/* Filters                                                             */
-/* ------------------------------------------------------------------ */
-
-function getFilterState(img: FabricImage): FilterState {
-  return (img as any).filterState ?? { ...DEFAULT_FILTERS };
-}
-
-function applyFilters(img: FabricImage) {
-  const s = getFilterState(img);
-  const list: any[] = [];
-
-  if (s.brightness) list.push(new filters.Brightness({ brightness: s.brightness / 100 }));
-  if (s.contrast) list.push(new filters.Contrast({ contrast: s.contrast / 100 }));
-  if (s.saturation) list.push(new filters.Saturation({ saturation: s.saturation / 100 }));
-  if (s.blur > 0) list.push(new filters.Blur({ blur: Math.min(1, s.blur / 100) }));
-
-  switch (s.preset) {
-    case 'grayscale':
-      list.push(new filters.Grayscale());
-      break;
-    case 'sepia':
-      list.push(new filters.Sepia());
-      break;
-    case 'vintage':
-      list.push(new filters.Vintage());
-      break;
-    case 'invert':
-      list.push(new filters.Invert());
-      break;
-    case 'brownie':
-      list.push(new filters.Brownie());
-      break;
-  }
-
-  img.filters = list;
-  img.applyFilters();
-  canvas.requestRenderAll();
-}
-
-function updateFilterState(patch: Partial<FilterState>) {
-  const img = activeImage();
-  if (!img) {
-    setStatus('Select an image to use filters.');
+editor.onStatus = setStatus;
+editor.onChange = () => syncUI();
+editor.onToolChange = (tool) => {
+  $$('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+};
+editor.onActionBar = (state) => {
+  activeAction = state;
+  const bar = $('#action-bar');
+  if (!state) {
+    bar.hidden = true;
     return;
   }
-  (img as any).filterState = { ...getFilterState(img), ...patch };
-  applyFilters(img);
-  queueHistory();
-}
+  bar.hidden = false;
+  $('#action-text').textContent = state.text;
+  $('#action-apply').textContent = state.applyLabel;
+};
+editor.onZoom = (zoom) => {
+  $('#zoom-label').textContent = zoom === 1 ? 'Fit' : `${Math.round(zoom * 100)}%`;
+};
 
 /* ------------------------------------------------------------------ */
-/* UI sync                                                             */
+/* Inputs                                                              */
 /* ------------------------------------------------------------------ */
 
 const fillColor = $('#fill-color') as HTMLInputElement;
 const strokeColor = $('#stroke-color') as HTMLInputElement;
 const strokeWidth = $('#stroke-width') as HTMLInputElement;
-const opacitySlider = $('#opacity') as HTMLInputElement;
-const opacityValue = $('#opacity-value');
+const opacity = $('#opacity') as HTMLInputElement;
+const radius = $('#radius') as HTMLInputElement;
 const fontFamily = $('#font-family') as HTMLSelectElement;
 const fontSize = $('#font-size') as HTMLInputElement;
+const fontSizeRange = $('#font-size-range') as HTMLInputElement;
+const lineHeight = $('#line-height') as HTMLInputElement;
 const charSpacing = $('#char-spacing') as HTMLInputElement;
-const filterGroup = $('#filter-group');
-const textGroup = $('#text-group');
+const canvasW = $('#canvas-w') as HTMLInputElement;
+const canvasH = $('#canvas-h') as HTMLInputElement;
+const canvasPreset = $('#canvas-preset') as HTMLSelectElement;
+const bgColor = $('#bg-color') as HTMLInputElement;
+const bgTransparent = $('#bg-transparent') as HTMLInputElement;
+const exportScaleSel = $('#export-scale') as HTMLSelectElement;
+const snapInput = $('#snap') as HTMLInputElement;
+const inspector = $('#inspector');
 
-function setToggle(sel: string, on: boolean) {
-  $(sel).classList.toggle('active', on);
+const filterRanges: Record<NumericFilterKey, HTMLInputElement> = {} as any;
+const filterOutputs: Record<NumericFilterKey, HTMLOutputElement> = {} as any;
+FILTER_KEYS.forEach(({ key }) => {
+  filterRanges[key] = $(`#f-${key}`) as HTMLInputElement;
+  filterOutputs[key] = $(`#f-${key}-val`) as HTMLOutputElement;
+});
+
+/* ------------------------------------------------------------------ */
+/* Build dynamic controls                                              */
+/* ------------------------------------------------------------------ */
+
+function buildSwatches() {
+  const host = $('#swatches');
+  PALETTE.forEach((color) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch';
+    b.style.background = color;
+    b.title = color;
+    b.setAttribute('aria-label', `Fill color ${color}`);
+    b.addEventListener('click', () => pickFill(color));
+    host.appendChild(b);
+  });
 }
+
+function buildGradients() {
+  const host = $('#gradients');
+  GRADIENTS.forEach((g) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'grad-chip';
+    b.title = `${g.name} gradient`;
+    b.setAttribute('aria-label', `${g.name} gradient`);
+    b.style.background = `linear-gradient(135deg, ${g.from}, ${g.to})`;
+    b.addEventListener('click', () => {
+      fillColor.value = g.from;
+      editor.defaults.fill = g.from;
+      if (!editor.getSelection().length) {
+        setStatus('Select text or a shape to apply a gradient.');
+        return;
+      }
+      const radial = ($('#gradient-radial') as HTMLInputElement).checked;
+      editor.applyGradient(g.from, g.to, radial);
+    });
+    host.appendChild(b);
+  });
+}
+
+const filterChips: HTMLButtonElement[] = [];
+function buildFilterPresets() {
+  const host = $('#filter-presets');
+  FILTER_PRESETS.forEach((p) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'chip';
+    b.dataset.filter = p.id;
+    b.textContent = p.label;
+    b.addEventListener('click', () => {
+      if (!editor.singleImage()) {
+        setStatus('Select one photo on the canvas to use filters.');
+        return;
+      }
+      editor.setFilter({ preset: p.id });
+    });
+    filterChips.push(b);
+    host.appendChild(b);
+  });
+}
+
+function pickFill(color: string) {
+  fillColor.value = color;
+  editor.defaults.fill = color;
+  const sel = editor.getSelection();
+  if (sel.length) {
+    const paintable = sel.some((o) => !(o instanceof FabricImage));
+    if (paintable) editor.setFill(color);
+    else setStatus('An image has no fill. Select text or a shape to color it.');
+  } else {
+    setStatus('Fill color ready for the next object.');
+    syncUI();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Panels (desktop tabs + mobile bottom sheet)                         */
+/* ------------------------------------------------------------------ */
+
+function syncDock() {
+  const open = isMobile() && inspector.classList.contains('open');
+  $$('#mobile-dock button').forEach((b) => {
+    b.classList.toggle('active', open && b.dataset.tab === currentPanel);
+  });
+}
+
+function showPanel(name: PanelName, allowToggle = true) {
+  if (!PANEL_TITLES[name]) return;
+  if (isMobile() && allowToggle && inspector.classList.contains('open') && currentPanel === name) {
+    inspector.classList.remove('open');
+    syncDock();
+    return;
+  }
+  currentPanel = name;
+  $$('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === name));
+  $('#sheet-title').textContent = PANEL_TITLES[name];
+  if (isMobile()) inspector.classList.add('open');
+  syncDock();
+}
+
+function closeSheet() {
+  inspector.classList.remove('open');
+  syncDock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Sync UI with the editor                                             */
+/* ------------------------------------------------------------------ */
+
+const textControlIds = [
+  'font-family', 'font-size', 'font-size-range', 'bold', 'italic', 'underline', 'uppercase',
+  'text-case', 'line-height', 'char-spacing',
+];
+const textControls = [
+  ...textControlIds.map((id) => $('#' + id) as HTMLInputElement | HTMLSelectElement),
+  ...$$('[data-talign]'),
+] as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
 
 function syncUI() {
-  const obj = activeObject();
-  const text = activeText();
-  const image = activeImage();
+  const selected = editor.getSelection();
+  const obj = selected.length === 1 ? selected[0] : null;
+  const text = editor.singleText();
+  const image = editor.singleImage();
 
-  // Opacity
-  const opacity = obj ? Math.round(obj.opacity * 100) : 100;
-  opacitySlider.value = String(opacity);
-  opacityValue.textContent = `${opacity}%`;
+  ($('#undo') as HTMLButtonElement).disabled = !editor.canUndo;
+  ($('#redo') as HTMLButtonElement).disabled = !editor.canRedo;
 
-  // Colors
+  /* Style controls */
+  
   if (obj) {
-    const fill = typeof obj.fill === 'string' ? obj.fill : '#111827';
-    if (fill.startsWith('#')) fillColor.value = fill;
-    const stroke = typeof obj.stroke === 'string' ? obj.stroke : '#000000';
-    if (stroke.startsWith('#')) strokeColor.value = stroke;
-    strokeWidth.value = String(obj.strokeWidth ?? 0);
-  }
-
-  // Text controls
-  const textControls: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [
-    fontFamily,
-    fontSize,
-    charSpacing,
-    $('#bold') as HTMLButtonElement,
-    $('#italic') as HTMLButtonElement,
-    $('#underline') as HTMLButtonElement,
-  ];
-  textControls.forEach((el) => (el.disabled = !text));
-  textGroup.style.opacity = text ? '1' : '0.55';
-
-  if (text) {
-    fontFamily.value = text.fontFamily || fontFamily.value;
-    fontSize.value = String(text.fontSize);
-    charSpacing.value = String(text.charSpacing ?? 0);
-    setToggle('#bold', text.fontWeight === 'bold');
-    setToggle('#italic', !!text.fontStyle && text.fontStyle.includes('italic'));
-    setToggle('#underline', !!text.underline);
-    fillColor.value = typeof text.fill === 'string' ? text.fill : fillColor.value;
-  } else {
-    setToggle('#bold', false);
-    setToggle('#italic', false);
-    setToggle('#underline', false);
-  }
-
-  // Filters
-  if (image) {
-    const s = getFilterState(image);
-    ($('#brightness') as HTMLInputElement).value = String(s.brightness);
-    ($('#contrast') as HTMLInputElement).value = String(s.contrast);
-    ($('#saturation') as HTMLInputElement).value = String(s.saturation);
-    ($('#blur') as HTMLInputElement).value = String(s.blur);
-    document.querySelectorAll<HTMLElement>('.chip').forEach((chip) => {
-      chip.classList.toggle('active', chip.dataset.filter === s.preset);
-    });
-    filterGroup.style.opacity = '1';
-  } else {
-    document.querySelectorAll<HTMLElement>('.chip').forEach((c) => c.classList.remove('active'));
-    filterGroup.style.opacity = activeObject() ? '0.55' : '1';
-  }
-
-  // Status
-  if (obj) {
-    setStatus(
-      `Selected ${objectLabel(obj)} · ${Math.round(obj.getScaledWidth())}×${Math.round(
-        obj.getScaledHeight(),
-      )} px · canvas ${canvas.width}×${canvas.height}`,
-    );
-  } else {
-    setStatus(`Canvas ${canvas.width}×${canvas.height} px · drag an image here to add it`);
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/* Alignment                                                           */
-/* ------------------------------------------------------------------ */
-
-function alignObject(mode: string) {
-  const obj = activeObject();
-  if (!obj) return;
-  const cw = canvas.width;
-  const ch = canvas.height;
-  const bounds = obj.getBoundingRect();
-  const w = obj.getScaledWidth();
-  const h = obj.getScaledHeight();
-  const offsetX = bounds.left - (obj.left ?? 0);
-  const offsetY = bounds.top - (obj.top ?? 0);
-
-  let left = obj.left ?? 0;
-  let top = obj.top ?? 0;
-
-  switch (mode) {
-    case 'left':
-      left = 0 - offsetX;
-      break;
-    case 'hcenter':
-      left = (cw - w) / 2 - offsetX;
-      break;
-    case 'right':
-      left = cw - w - offsetX;
-      break;
-    case 'top':
-      top = 0 - offsetY;
-      break;
-    case 'vcenter':
-      top = (ch - h) / 2 - offsetY;
-      break;
-    case 'bottom':
-      top = ch - h - offsetY;
-      break;
-  }
-
-  obj.set({ left, top });
-  obj.setCoords();
-  canvas.requestRenderAll();
-  queueHistory();
-}
-
-/* ------------------------------------------------------------------ */
-/* Import / export                                                     */
-/* ------------------------------------------------------------------ */
-
-async function addImageFromURL(url: string, name = 'image') {
-  const img = await FabricImage.fromURL(url);
-  const maxW = canvas.width * 0.86;
-  const maxH = canvas.height * 0.86;
-  const scale = Math.min(1, maxW / (img.width || 1), maxH / (img.height || 1));
-  img.set({
-    originX: 'left',
-    originY: 'top',
-    left: (canvas.width - (img.width || 0) * scale) / 2,
-    top: (canvas.height - (img.height || 0) * scale) / 2,
-    scaleX: scale,
-    scaleY: scale,
-  });
-  img.setControlsVisibility({ mt: true, mb: true, ml: true, mr: true });
-  canvas.add(img);
-  canvas.setActiveObject(img);
-  canvas.requestRenderAll();
-  syncUI();
-  pushHistory();
-  setStatus(`Imported ${name} · ${img.width}×${img.height} px`);
-}
-
-function importFile(file: File) {
-  if (!file.type.startsWith('image/')) {
-    setStatus('That file is not an image.');
-    return;
-  }
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      addImageFromURL(reader.result, file.name).catch((err) => {
-        console.error(err);
-        setStatus('Could not load that image.');
-      });
+    const fill = (obj as any).fill;
+    if (!(obj instanceof FabricImage) && typeof fill === 'string' && /^#[0-9a-f]{6}$/i.test(fill)) {
+      fillColor.value = fill;
     }
-  };
-  reader.readAsDataURL(file);
-}
-
-function download(dataUrl: string, name: string) {
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = name;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-function exportCanvas(format: 'png' | 'jpeg') {
-  canvas.discardActiveObject();
-  canvas.requestRenderAll();
-  const url = canvas.toDataURL({
-    format,
-    quality: 0.92,
-    multiplier: 1,
-    enableRetinaScaling: false,
-  });
-  download(url, `canvas-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`);
-  setStatus(`Exported ${format.toUpperCase()} · ${canvas.width}×${canvas.height} px`);
-}
-
-/* ------------------------------------------------------------------ */
-/* Text                                                                */
-/* ------------------------------------------------------------------ */
-
-function addText() {
-  const text = new FabricText('Double-click to edit', {
-    left: canvas.width / 2,
-    top: canvas.height / 2,
-    originX: 'center',
-    originY: 'center',
-    fontFamily: 'Inter, Helvetica, Arial, sans-serif',
-    fontSize: 56,
-    fill: '#111827',
-    fontWeight: 'bold',
-  });
-  canvas.add(text);
-  canvas.setActiveObject(text);
-  setTool('select');
-  canvas.requestRenderAll();
-  pushHistory();
-  syncUI();
-  setStatus('Text added · double-click it to edit');
-}
-
-/* ------------------------------------------------------------------ */
-/* Crop                                                                */
-/* ------------------------------------------------------------------ */
-
-let cropRect: Rect | null = null;
-let cropStart: { x: number; y: number } | null = null;
-const cropBar = $('#crop-bar');
-
-function setTool(next: 'select' | 'text' | 'crop') {
-  tool = next;
-  document.querySelectorAll<HTMLElement>('.tool').forEach((b) => {
-    b.classList.toggle('active', b.dataset.tool === next);
-  });
-  const hint = $('#tool-hint');
-
-  if (next === 'crop') {
-    hint.textContent = 'Drag a box on the canvas. Then click “Apply crop”.';
-    canvas.selection = false;
-    canvas.discardActiveObject();
-    canvas.getObjects().forEach((o) => {
-      o.selectable = false;
-      o.evented = false;
-    });
-    cropBar.hidden = false;
+    const stroke = (obj as any).stroke;
+    if (typeof stroke === 'string' && /^#[0-9a-f]{6}$/i.test(stroke)) strokeColor.value = stroke;
+    strokeWidth.value = String(Math.round(obj.strokeWidth ?? 0));
+    opacity.value = String(Math.round((obj.opacity ?? 1) * 100));
+    const rad = obj instanceof Rect ? Math.round((obj as any).rx || 0) : 0;
+    radius.value = String(rad);
+    radius.disabled = !(obj instanceof Rect);
+    $('#lock').textContent = (obj as any).locked ? 'Unlock' : 'Lock';
+    $('#lock').classList.toggle('active', !!(obj as any).locked);
   } else {
-    hint.textContent =
-      next === 'text'
-        ? 'Click “Add text”, or use the button in the top bar.'
-        : 'Drag an object to move it. Use the handles to resize.';
-    canvas.selection = true;
-    canvas.getObjects().forEach((o) => {
-      o.selectable = true;
-      o.evented = true;
+    fillColor.value = editor.defaults.fill || '#3b82f6';
+    strokeColor.value = editor.defaults.stroke || '#111827';
+    strokeWidth.value = String(editor.defaults.strokeWidth);
+    opacity.value = '100';
+    radius.value = '0';
+    radius.disabled = true;
+    $('#lock').textContent = 'Lock';
+    $('#lock').classList.remove('active');
+  }
+  $('#stroke-width-val').textContent = strokeWidth.value;
+  $('#opacity-value').textContent = `${opacity.value}%`;
+  $('#radius-value').textContent = radius.value;
+  ($('#lock') as HTMLButtonElement).disabled = selected.length === 0;
+  ($('#fill-none') as HTMLButtonElement).disabled = selected.length === 0;
+  ($('#stroke-none') as HTMLButtonElement).disabled = selected.length === 0;
+
+  /* Text controls */
+  const hasText = !!text;
+  textControls.forEach((el) => {
+    el.disabled = !hasText;
+  });
+  $$('[data-talign]').forEach((b) => b.classList.remove('active'));
+  if (text) {
+    const options = Array.from(fontFamily.options).map((o) => o.value);
+    if (text.fontFamily && options.includes(text.fontFamily)) fontFamily.value = text.fontFamily;
+    fontSize.value = String(Math.round(text.fontSize));
+    fontSizeRange.value = String(Math.min(240, Math.round(text.fontSize)));
+    $('#bold').classList.toggle('active', text.fontWeight === 'bold' || Number(text.fontWeight) >= 600);
+    $('#italic').classList.toggle('active', !!text.fontStyle && text.fontStyle.includes('italic'));
+    $('#underline').classList.toggle('active', !!text.underline);
+    const upper = text.text === text.text.toUpperCase() && text.text !== text.text.toLowerCase();
+    $('#uppercase').classList.toggle('active', upper);
+    $('#text-case').classList.toggle('active', false);
+    lineHeight.value = String(text.lineHeight ?? 1.16);
+    $('#line-height-val').textContent = Number(text.lineHeight ?? 1.16).toFixed(2);
+    charSpacing.value = String(text.charSpacing ?? 0);
+    $('#char-spacing-val').textContent = charSpacing.value;
+    $$('[data-talign]').forEach((b) => b.classList.toggle('active', b.dataset.talign === (text.textAlign || 'left')));
+    $('#text-hint').textContent = 'Double-tap the text on the canvas to edit its words.';
+  } else {
+    fontSize.value = String(editor.defaults.fontSize);
+    fontSizeRange.value = String(Math.min(240, editor.defaults.fontSize));
+    const options = Array.from(fontFamily.options).map((o) => o.value);
+    if (options.includes(editor.defaults.fontFamily)) fontFamily.value = editor.defaults.fontFamily;
+    ['bold', 'italic', 'underline', 'uppercase', 'text-case'].forEach((id) =>
+      $('#' + id).classList.remove('active'),
+    );
+    lineHeight.value = '1.16';
+    $('#line-height-val').textContent = '1.16';
+    charSpacing.value = '0';
+    $('#char-spacing-val').textContent = '0';
+    $('#text-hint').textContent = 'Select a text object to change its font and style.';
+  }
+  ($('#text-props') as HTMLElement).style.opacity = hasText ? '1' : '0.6';
+
+  /* Filter controls */
+  const filterEnabled = !!image;
+  filterChips.forEach((chip) => {
+    chip.disabled = !filterEnabled;
+  });
+  Object.values(filterRanges).forEach((r) => (r.disabled = !filterEnabled));
+  ($('#reset-filters') as HTMLButtonElement).disabled = !filterEnabled;
+  if (image) {
+    $('#filter-hint').textContent = `Filters apply to ${editor.layerName(image)}.`;
+    const s = editor.getImageFilters(image);
+    filterChips.forEach((chip) => chip.classList.toggle('active', chip.dataset.filter === s.preset));
+    FILTER_KEYS.forEach(({ key, unit }) => {
+      filterRanges[key].value = String(s[key]);
+      filterOutputs[key].textContent = `${s[key]}${unit}`;
     });
-    cropBar.hidden = true;
-    clearCropRect();
-    if (next === 'text') addText();
-  }
-  canvas.requestRenderAll();
-  syncUI();
-}
-
-function clearCropRect() {
-  if (cropRect) {
-    canvas.remove(cropRect);
-    cropRect = null;
-  }
-  cropStart = null;
-  canvas.requestRenderAll();
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value));
-}
-
-canvas.on('mouse:down', (opt) => {
-  if (tool !== 'crop') return;
-  const p = canvas.getScenePoint(opt.e);
-  clearCropRect();
-  cropStart = { x: clamp(p.x, 0, canvas.width), y: clamp(p.y, 0, canvas.height) };
-  cropRect = new Rect({
-    left: cropStart.x,
-    top: cropStart.y,
-    width: 1,
-    height: 1,
-    fill: 'rgba(91,140,255,0.12)',
-    stroke: '#5b8cff',
-    strokeWidth: 2,
-    strokeDashArray: [6, 6],
-    selectable: false,
-    evented: false,
-    excludeFromExport: true,
-  });
-  canvas.add(cropRect);
-  canvas.requestRenderAll();
-});
-
-canvas.on('mouse:move', (opt) => {
-  if (tool !== 'crop' || !cropStart || !cropRect) return;
-  const p = canvas.getScenePoint(opt.e);
-  const x = clamp(p.x, 0, canvas.width);
-  const y = clamp(p.y, 0, canvas.height);
-  cropRect.set({
-    left: Math.min(x, cropStart.x),
-    top: Math.min(y, cropStart.y),
-    width: Math.abs(x - cropStart.x),
-    height: Math.abs(y - cropStart.y),
-  });
-  cropRect.setCoords();
-  canvas.requestRenderAll();
-});
-
-function applyCrop() {
-  if (!cropRect) {
-    setStatus('Crop: drag a box first.');
-    return;
-  }
-  const x = Math.max(0, Math.round(cropRect.left ?? 0));
-  const y = Math.max(0, Math.round(cropRect.top ?? 0));
-  const w = Math.round((cropRect.width ?? 0) * (cropRect.scaleX ?? 1));
-  const h = Math.round((cropRect.height ?? 0) * (cropRect.scaleY ?? 1));
-  if (w < 10 || h < 10) {
-    setStatus('Crop box is too small. Drag a larger box.');
-    return;
+  } else {
+    $('#filter-hint').textContent = 'Select one photo on the canvas to use filters.';
+    filterChips.forEach((chip) => chip.classList.remove('active'));
+    FILTER_KEYS.forEach(({ key, unit }) => {
+      filterRanges[key].value = '0';
+      filterOutputs[key].textContent = `0${unit}`;
+    });
   }
 
-  canvas.remove(cropRect);
-  cropRect = null;
-  cropStart = null;
+  /* Canvas controls */
+  if (document.activeElement !== canvasW) canvasW.value = String(editor.canvas.width);
+  if (document.activeElement !== canvasH) canvasH.value = String(editor.canvas.height);
+  const presetKey = `${editor.canvas.width}x${editor.canvas.height}`;
+  canvasPreset.value = CANVAS_PRESETS[presetKey] ? presetKey : 'custom';
+  const bg = editor.canvas.backgroundColor;
+  const transparent = !bg;
+  bgTransparent.checked = transparent;
+  bgColor.disabled = transparent;
+  if (!transparent && typeof bg === 'string' && /^#[0-9a-f]{6}$/i.test(bg)) bgColor.value = bg;
+  exportScaleSel.value = String(editor.exportScale);
+  snapInput.checked = editor.snap;
 
-  canvas.getObjects().forEach((obj) => {
-    obj.set({ left: (obj.left ?? 0) - x, top: (obj.top ?? 0) - y });
-    obj.setCoords();
-  });
-
-  canvas.setDimensions({ width: w, height: h });
-  canvas.requestRenderAll();
-  fitCanvas();
-  setTool('select');
-  pushHistory();
-  syncUI();
-  setStatus(`Cropped canvas to ${w}×${h} px`);
+  /* Layer list */
+  renderLayers(selected);
 }
 
 /* ------------------------------------------------------------------ */
-/* Controls                                                            */
+/* Layers                                                              */
 /* ------------------------------------------------------------------ */
 
-/* Top bar */
-$('#import-image').addEventListener('click', () => ($('#file-input') as HTMLInputElement).click());
-$('#file-input').addEventListener('change', (event) => {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (file) importFile(file);
-  input.value = '';
-});
-$('#add-text').addEventListener('click', addText);
-$('#undo').addEventListener('click', undo);
-$('#redo').addEventListener('click', redo);
-$('#export-png').addEventListener('click', () => exportCanvas('png'));
-$('#export-jpg').addEventListener('click', () => exportCanvas('jpeg'));
+function layerButton(html: string, title: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'layer-btn';
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.innerHTML = html;
+  b.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  return b;
+}
 
-/* Tools */
-document.querySelectorAll<HTMLElement>('.tool').forEach((btn) => {
-  btn.addEventListener('click', () => setTool((btn.dataset.tool as 'select' | 'text' | 'crop') ?? 'select'));
-});
+function textLayerButton(glyph: string, title: string, onClick: () => void): HTMLButtonElement {
+  const b = layerButton('', title, onClick);
+  b.textContent = glyph;
+  return b;
+}
 
-/* Canvas */
-($('#bg-color') as HTMLInputElement).addEventListener('input', (event) => {
-  canvas.backgroundColor = (event.target as HTMLInputElement).value;
-  canvas.requestRenderAll();
-  queueHistory();
-});
-$('#resize-canvas').addEventListener('click', () => {
-  const w = clamp(parseInt(($('#canvas-w') as HTMLInputElement).value, 10) || 1000, 100, 4000);
-  const h = clamp(parseInt(($('#canvas-h') as HTMLInputElement).value, 10) || 720, 100, 4000);
-  canvas.setDimensions({ width: w, height: h });
-  canvas.requestRenderAll();
-  fitCanvas();
-  pushHistory();
-  syncUI();
-  setStatus(`Canvas resized to ${w}×${h} px`);
-});
+function renderLayers(selected: FabricObject[]) {
+  const host = $('#layers');
+  host.textContent = '';
+  const objs = editor.topObjects();
+  $('#layers-count').textContent = objs.length ? `(${objs.length})` : '';
+  if (!objs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No objects yet. Import a photo, add text or draw a shape.';
+    host.appendChild(empty);
+    return;
+  }
+  objs.forEach((object) => {
+    const row = document.createElement('div');
+    row.className = 'layer-row';
+    row.classList.toggle('selected', selected.includes(object));
+    row.classList.toggle('hidden', object.visible === false);
 
-/* Align */
-document.querySelectorAll<HTMLElement>('[data-align]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    if (!activeObject()) {
-      setStatus('Select an object first.');
+    const main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'layer-main';
+    main.title = 'Select this object';
+    const badge = document.createElement('span');
+    badge.className = 'layer-badge';
+    badge.textContent = editor.layerBadge(object);
+    const name = document.createElement('span');
+    name.className = 'layer-name';
+    name.textContent = editor.layerName(object);
+    main.append(badge, name);
+    main.addEventListener('click', () => editor.selectObject(object));
+
+    const up = textLayerButton('↑', 'Bring forward', () => editor.arrangeObject(object, 'forward'));
+    const down = textLayerButton('↓', 'Send backward', () => editor.arrangeObject(object, 'backward'));
+
+    const visible = object.visible !== false;
+    const eye = layerButton(
+      visible ? EYE_SVG : EYE_OFF_SVG,
+      visible ? 'Hide object' : 'Show object',
+      () => editor.toggleVisible(object),
+    );
+    if (visible) eye.classList.add('on');
+
+    const locked = !!(object as any).locked;
+    const lock = layerButton(
+      locked ? LOCK_SVG : UNLOCK_SVG,
+      locked ? 'Unlock object' : 'Lock object',
+      () => editor.toggleLocked(object),
+    );
+    if (locked) lock.classList.add('on');
+
+    row.append(main, up, down, eye, lock);
+    host.appendChild(row);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Save / export                                                       */
+/* ------------------------------------------------------------------ */
+
+function stamp() {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function saveFile(dataUrl: string | null, text: string | null, filename: string, mime: string) {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const { Filesystem, Directory } = await import('@capacitor/filesystem');
+      const { Share } = await import('@capacitor/share');
+      const data = dataUrl ? dataUrl.slice(dataUrl.indexOf(',') + 1) : utf8ToBase64(text ?? '');
+      const written = await Filesystem.writeFile({
+        path: filename,
+        data,
+        directory: Directory.Cache,
+      });
+      await Share.share({
+        title: filename,
+        text: 'PhotoEdit export',
+        files: [written.uri],
+      });
+      setStatus('File ready. Pick Files, Photos or Google Drive to save it.');
+    } catch (error) {
+      console.error(error);
+      setStatus('Could not open the share sheet to save the file.');
+    }
+    return;
+  }
+  let href = '';
+  let revoke = false;
+  if (dataUrl) {
+    href = dataUrl;
+  } else {
+    href = URL.createObjectURL(new Blob([text ?? ''], { type: mime }));
+    revoke = true;
+  }
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  if (revoke) window.setTimeout(() => URL.revokeObjectURL(href), 5000);
+}
+
+function exportAs(kind: 'png' | 'jpg' | 'svg') {
+  const scale = Math.max(1, Math.min(3, parseInt(exportScaleSel.value, 10) || 1));
+  const base = `photoedit-${stamp()}`;
+  try {
+    if (kind === 'svg') {
+      const svg = editor.exportSVG();
+      void saveFile(null, svg, `${base}.svg`, 'image/svg+xml');
+      setStatus('SVG export is ready.');
       return;
     }
-    alignObject(btn.dataset.align ?? 'hcenter');
-  });
-});
-$('#bring-front').addEventListener('click', () => {
-  const obj = activeObject();
-  if (!obj) return;
-  canvas.bringObjectToFront(obj);
-  canvas.requestRenderAll();
-  pushHistory();
-});
-$('#send-back').addEventListener('click', () => {
-  const obj = activeObject();
-  if (!obj) return;
-  canvas.sendObjectToBack(obj);
-  canvas.requestRenderAll();
-  pushHistory();
-});
-$('#delete-obj').addEventListener('click', () => {
-  const obj = activeObject();
-  if (!obj) return;
-  canvas.remove(obj);
-  canvas.discardActiveObject();
-  canvas.requestRenderAll();
-  pushHistory();
-  syncUI();
-});
-
-/* Colors */
-const PALETTE = [
-  '#111827', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#eab308',
-  '#84cc16', '#22c55e', '#10b981', '#14b8a6', '#06b6d4', '#0ea5e9',
-  '#3b82f6', '#6366f1', '#8b5cf6', '#a855f7', '#d946ef', '#ec4899',
-  '#f43f5e', '#78716c', '#a8a29e', '#d6d3d1', '#1e293b', '#000000',
-];
-const swatchWrap = $('#swatches');
-PALETTE.forEach((color) => {
-  const b = document.createElement('button');
-  b.className = 'swatch';
-  b.style.background = color;
-  b.title = color;
-  b.addEventListener('click', () => {
-    fillColor.value = color;
-    applyFill(color);
-  });
-  swatchWrap.appendChild(b);
-});
-
-function applyFill(color: string) {
-  const obj = activeObject();
-  if (!obj) {
-    setStatus('Select text or a shape to color it.');
-    return;
+    const format = kind === 'png' ? 'png' : 'jpeg';
+    const url = editor.exportRaster(format, scale);
+    void saveFile(url, null, `${base}.${kind === 'png' ? 'png' : 'jpg'}`, kind === 'png' ? 'image/png' : 'image/jpeg');
+    setStatus(`${kind.toUpperCase()} export is ready at ${scale}×.`);
+  } catch (error) {
+    console.error(error);
+    setStatus('Export failed. Try a smaller resolution.');
   }
-  if (obj instanceof FabricImage) {
-    setStatus('An image has no fill. Select text to change its color.');
-    return;
-  }
-  obj.set({ fill: color });
-  canvas.requestRenderAll();
-  queueHistory();
 }
 
-fillColor.addEventListener('input', () => applyFill(fillColor.value));
+/* ------------------------------------------------------------------ */
+/* Event wiring                                                        */
+/* ------------------------------------------------------------------ */
+
+const fileInput = $('#file-input') as HTMLInputElement;
+const projectInput = $('#project-input') as HTMLInputElement;
+
+buildSwatches();
+buildGradients();
+buildFilterPresets();
+
+/* Top bar */
+$('#import-image').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  const files = Array.from(fileInput.files ?? []);
+  fileInput.value = '';
+  if (files.length) {
+    editor.importFiles(files).catch((error) => {
+      console.error(error);
+      setStatus('Could not load that image.');
+    });
+  }
+});
+$('#add-text').addEventListener('click', () => editor.addTextAt());
+$('#undo').addEventListener('click', () => void editor.undo());
+$('#redo').addEventListener('click', () => void editor.redo());
+$$('[data-export]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    exportAs(btn.dataset.export as 'png' | 'jpg' | 'svg');
+    ($('#export-menu') as HTMLDetailsElement).open = false;
+  });
+});
+document.addEventListener('click', (event) => {
+  const menu = $('#export-menu') as HTMLDetailsElement;
+  if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+});
+
+/* Tools */
+$$('.tool').forEach((btn) => {
+  btn.addEventListener('click', () => editor.setTool((btn.dataset.tool as ToolId) ?? 'select'));
+});
+
+/* Zoom */
+$('#zoom-in').addEventListener('click', () => editor.zoomIn());
+$('#zoom-out').addEventListener('click', () => editor.zoomOut());
+$('#zoom-label').addEventListener('click', () => editor.zoomFit());
+
+/* Panels */
+$$('.tab-btn').forEach((b) => b.addEventListener('click', () => showPanel(b.dataset.tab as PanelName, false)));
+$$('#mobile-dock button').forEach((b) =>
+  b.addEventListener('click', () => showPanel(b.dataset.tab as PanelName, true)),
+);
+$('#sheet-close').addEventListener('click', closeSheet);
+
+/* Action bar (crop / pen) */
+$('#action-apply').addEventListener('click', () => {
+  if (activeAction?.mode === 'crop') editor.applyCrop();
+  else if (activeAction?.mode === 'pen') editor.finishPen();
+});
+$('#action-cancel').addEventListener('click', () => editor.cancelToolAction());
+
+/* Style panel */
+fillColor.addEventListener('input', () => pickFill(fillColor.value));
+$('#fill-none').addEventListener('click', () => {
+  if (!editor.getSelection().length) {
+    setStatus('Select text or a shape first.');
+    return;
+  }
+  editor.setFill('');
+});
 strokeColor.addEventListener('input', () => {
-  const obj = activeObject();
-  if (!obj) return;
-  obj.set({ stroke: strokeColor.value });
-  canvas.requestRenderAll();
-  queueHistory();
+  editor.defaults.stroke = strokeColor.value;
+  if (!editor.getSelection().length) {
+    setStatus('Stroke color ready for the next object.');
+    return;
+  }
+  editor.setStroke(strokeColor.value);
+});
+$('#stroke-none').addEventListener('click', () => {
+  if (!editor.getSelection().length) {
+    setStatus('Select an object first.');
+    return;
+  }
+  editor.setStroke('');
 });
 strokeWidth.addEventListener('input', () => {
-  const obj = activeObject();
-  if (!obj) return;
-  obj.set({ strokeWidth: parseInt(strokeWidth.value, 10) });
-  canvas.requestRenderAll();
-  queueHistory();
+  $('#stroke-width-val').textContent = strokeWidth.value;
+  editor.setStrokeWidth(parseInt(strokeWidth.value, 10) || 0);
 });
-
-/* Text */
-fontFamily.addEventListener('change', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ fontFamily: fontFamily.value });
-  canvas.requestRenderAll();
-  queueHistory();
-});
-fontSize.addEventListener('input', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ fontSize: clamp(parseInt(fontSize.value, 10) || 12, 8, 400) });
-  t.setCoords();
-  canvas.requestRenderAll();
-  queueHistory();
-});
-charSpacing.addEventListener('input', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ charSpacing: parseInt(charSpacing.value, 10) });
-  t.setCoords();
-  canvas.requestRenderAll();
-  queueHistory();
-});
-$('#bold').addEventListener('click', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ fontWeight: t.fontWeight === 'bold' ? 'normal' : 'bold' });
-  canvas.requestRenderAll();
-  syncUI();
-  queueHistory();
-});
-$('#italic').addEventListener('click', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ fontStyle: t.fontStyle === 'italic' ? 'normal' : 'italic' });
-  canvas.requestRenderAll();
-  syncUI();
-  queueHistory();
-});
-$('#underline').addEventListener('click', () => {
-  const t = activeText();
-  if (!t) return;
-  t.set({ underline: !t.underline });
-  canvas.requestRenderAll();
-  syncUI();
-  queueHistory();
-});
-$('#text-align').addEventListener('click', () => {
-  const t = activeText();
-  if (!t) return;
-  const order: ('left' | 'center' | 'right')[] = ['left', 'center', 'right'];
-  const next = order[(order.indexOf(t.textAlign as 'left' | 'center' | 'right') + 1) % 3];
-  t.set({ textAlign: next });
-  canvas.requestRenderAll();
-  setStatus(`Text align: ${next}`);
-  queueHistory();
-});
-
-/* Opacity */
-opacitySlider.addEventListener('input', () => {
-  const obj = activeObject();
-  opacityValue.textContent = `${opacitySlider.value}%`;
-  if (!obj) {
+opacity.addEventListener('input', () => {
+  $('#opacity-value').textContent = `${opacity.value}%`;
+  if (!editor.getSelection().length) {
     setStatus('Select an object to change its opacity.');
     return;
   }
-  obj.set({ opacity: parseInt(opacitySlider.value, 10) / 100 });
-  canvas.requestRenderAll();
-  queueHistory();
+  editor.setOpacity((parseInt(opacity.value, 10) || 0) / 100);
+});
+radius.addEventListener('input', () => {
+  $('#radius-value').textContent = radius.value;
+  if (!editor.getSelection().length) return;
+  editor.setCornerRadius(parseInt(radius.value, 10) || 0);
+});
+$$('[data-shadow]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!editor.getSelection().length) {
+      setStatus('Select an object first.');
+      return;
+    }
+    editor.applyShadow((btn.dataset.shadow as ShadowPreset) ?? 'none');
+  });
+});
+$$('[data-transform]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const action = btn.dataset.transform;
+    if (!editor.getSelection().length) {
+      setStatus('Select an object first.');
+      return;
+    }
+    if (action === 'rotate-l') editor.rotate(-90);
+    else if (action === 'rotate-r') editor.rotate(90);
+    else if (action === 'flip-h') editor.flip('x');
+    else if (action === 'flip-v') editor.flip('y');
+    else if (action === 'duplicate') void editor.duplicate();
+    else if (action === 'delete') editor.deleteSelection();
+  });
+});
+$$('[data-arrange]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!editor.single()) {
+      setStatus('Select one object to change its order.');
+      return;
+    }
+    editor.arrange((btn.dataset.arrange as 'front' | 'back' | 'forward' | 'backward') ?? 'front');
+  });
+});
+$('#group').addEventListener('click', () => {
+  if (editor.getSelection().length < 2) {
+    setStatus('Select two or more objects to group them.');
+    return;
+  }
+  editor.group();
+});
+$('#ungroup').addEventListener('click', () => {
+  const active = editor.canvas.getActiveObject();
+  if (!(active instanceof Group) || active instanceof ActiveSelection) {
+    setStatus('Select a group to ungroup it.');
+    return;
+  }
+  editor.ungroup();
+});
+$('#lock').addEventListener('click', () => editor.lockSelection());
+$('#select-all').addEventListener('click', () => editor.selectAll());
+$$('[data-align]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!editor.getSelection().length) {
+      setStatus('Select an object first.');
+      return;
+    }
+    editor.align((btn.dataset.align as 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom') ?? 'left');
+  });
+});
+snapInput.addEventListener('change', () => {
+  editor.snap = snapInput.checked;
+  setStatus(editor.snap ? 'Snapping is on.' : 'Snapping is off.');
 });
 
-/* Filters */
-document.querySelectorAll<HTMLElement>('.chip').forEach((chip) => {
-  chip.addEventListener('click', () => {
-    updateFilterState({ preset: (chip.dataset.filter as Preset) ?? 'none' });
+/* Text panel */
+$('#text-heading').addEventListener('click', () => {
+  editor.addTextAt(undefined, undefined, { text: 'Heading', fontSize: 72, fontWeight: 'bold' });
+});
+$('#text-body').addEventListener('click', () => {
+  editor.addTextAt(undefined, undefined, { text: 'Add a short description here', fontSize: 30, fontWeight: 'normal' });
+});
+
+fontFamily.addEventListener('change', () => {
+  editor.defaults.fontFamily = fontFamily.value;
+  if (editor.singleText()) editor.setTextProp({ fontFamily: fontFamily.value });
+  else setStatus('Font ready for new text.');
+});
+function applyFontSize(value: number) {
+  const size = Math.max(8, Math.min(600, Math.round(value) || 48));
+  fontSize.value = String(size);
+  fontSizeRange.value = String(Math.min(240, size));
+  editor.defaults.fontSize = size;
+  if (editor.singleText()) editor.setTextProp({ fontSize: size });
+}
+fontSizeRange.addEventListener('input', () => applyFontSize(parseInt(fontSizeRange.value, 10)));
+fontSize.addEventListener('change', () => applyFontSize(parseInt(fontSize.value, 10)));
+$('#bold').addEventListener('click', () => {
+  const t = editor.singleText();
+  if (!t) return;
+  editor.setTextProp({ fontWeight: t.fontWeight === 'bold' ? 'normal' : 'bold' });
+  syncUI();
+});
+$('#italic').addEventListener('click', () => {
+  const t = editor.singleText();
+  if (!t) return;
+  editor.setTextProp({ fontStyle: t.fontStyle === 'italic' ? 'normal' : 'italic' });
+  syncUI();
+});
+$('#underline').addEventListener('click', () => {
+  const t = editor.singleText();
+  if (!t) return;
+  editor.setTextProp({ underline: !t.underline });
+  syncUI();
+});
+$('#uppercase').addEventListener('click', () => {
+  const t = editor.singleText();
+  if (!t) return;
+  const isUpper = t.text === t.text.toUpperCase();
+  applyTextValue(t, isUpper ? t.text.toLowerCase() : t.text.toUpperCase());
+});
+$('#text-case').addEventListener('click', () => {
+  const t = editor.singleText();
+  if (!t) return;
+  const title = t.text
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  applyTextValue(t, title);
+});
+function applyTextValue(t: IText, value: string) {
+  t.set({ text: value });
+  (t as any).initDimensions?.();
+  t.setCoords();
+  editor.canvas.requestRenderAll();
+  editor.pushHistory();
+  syncUI();
+}
+$$('[data-talign]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!editor.singleText()) return;
+    editor.setTextProp({ textAlign: btn.dataset.talign ?? 'left' });
     syncUI();
   });
 });
-const filterSliders: [string, keyof FilterState][] = [
-  ['#brightness', 'brightness'],
-  ['#contrast', 'contrast'],
-  ['#saturation', 'saturation'],
-  ['#blur', 'blur'],
-];
-filterSliders.forEach(([sel, key]) => {
-  ($(sel) as HTMLInputElement).addEventListener('input', (event) => {
-    const value = parseInt((event.target as HTMLInputElement).value, 10);
-    updateFilterState({ [key]: value } as Partial<FilterState>);
+lineHeight.addEventListener('input', () => {
+  const v = parseFloat(lineHeight.value) || 1.16;
+  $('#line-height-val').textContent = v.toFixed(2);
+  if (!editor.singleText()) return;
+  editor.setTextProp({ lineHeight: v });
+});
+charSpacing.addEventListener('input', () => {
+  const v = parseInt(charSpacing.value, 10) || 0;
+  $('#char-spacing-val').textContent = String(v);
+  if (!editor.singleText()) return;
+  editor.setTextProp({ charSpacing: v });
+});
+
+/* Filters */
+FILTER_KEYS.forEach(({ key }) => {
+  filterRanges[key].addEventListener('input', () => {
+    const value = parseInt(filterRanges[key].value, 10) || 0;
+    if (!editor.singleImage()) return;
+    editor.setFilter({ [key]: value } as Partial<FilterState>);
   });
 });
-$('#reset-filters').addEventListener('click', () => {
-  updateFilterState({ ...DEFAULT_FILTERS });
-  syncUI();
+$('#reset-filters').addEventListener('click', () => editor.resetFilters());
+
+/* Canvas panel */
+canvasPreset.addEventListener('change', () => {
+  const preset = CANVAS_PRESETS[canvasPreset.value];
+  if (!preset) return;
+  canvasW.value = String(preset[0]);
+  canvasH.value = String(preset[1]);
+  editor.resizeCanvas(preset[0], preset[1]);
 });
+$('#resize-canvas').addEventListener('click', () => {
+  editor.resizeCanvas(parseInt(canvasW.value, 10) || 1080, parseInt(canvasH.value, 10) || 1080);
+});
+bgColor.addEventListener('input', () => {
+  if (bgTransparent.checked) bgTransparent.checked = false;
+  editor.setBackground(bgColor.value);
+});
+bgTransparent.addEventListener('change', () => {
+  if (bgTransparent.checked) editor.setBackground(null);
+  else editor.setBackground(bgColor.value || '#ffffff');
+});
+$('#save-project').addEventListener('click', () => {
+  void saveFile(null, editor.toProjectString(), `photoedit-project-${stamp()}.json`, 'application/json');
+  setStatus('Project file is ready.');
+});
+$('#open-project').addEventListener('click', () => projectInput.click());
+projectInput.addEventListener('change', async () => {
+  const file = projectInput.files?.[0];
+  projectInput.value = '';
+  if (!file) return;
+  try {
+    await editor.loadProject(await file.text());
+  } catch (error) {
+    console.error(error);
+    setStatus('Could not read that project file.');
+  }
+});
+$('#new-document').addEventListener('click', () => {
+  if (window.confirm('Start a new empty document? Unsaved work will be lost.')) editor.newDocument();
+});
+exportScaleSel.addEventListener('change', () => {
+  editor.exportScale = parseInt(exportScaleSel.value, 10) || 1;
+});
+$('#export-png').addEventListener('click', () => exportAs('png'));
+$('#export-jpg').addEventListener('click', () => exportAs('jpg'));
+$('#export-svg').addEventListener('click', () => exportAs('svg'));
 
-/* Crop */
-$('#apply-crop').addEventListener('click', applyCrop);
-$('#cancel-crop').addEventListener('click', () => setTool('select'));
+/* ------------------------------------------------------------------ */
+/* Keyboard shortcuts                                                  */
+/* ------------------------------------------------------------------ */
 
-/* Selection & history events */
-canvas.on('selection:created', syncUI);
-canvas.on('selection:updated', syncUI);
-canvas.on('selection:cleared', syncUI);
-canvas.on('object:added', queueHistory);
-canvas.on('object:modified', queueHistory);
-canvas.on('object:removed', queueHistory);
-canvas.on('text:changed', queueHistory);
-
-/* Keyboard */
 window.addEventListener('keydown', (event) => {
-  const target = event.target as HTMLElement;
-  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
-  if (typing) return;
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName ?? '';
+  const typing =
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || target?.isContentEditable === true;
+  const text = editor.singleText();
+  const editing = !!(text && (text as any).isEditing);
+  if (typing || editing) return;
 
-  const text = activeText();
-  const editing = text && (text as any).isEditing;
+  const mod = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
 
-  if ((event.key === 'Delete' || event.key === 'Backspace') && !editing) {
-    const obj = activeObject();
-    if (obj) {
-      event.preventDefault();
-      canvas.remove(obj);
-      canvas.discardActiveObject();
-      canvas.requestRenderAll();
-      pushHistory();
-      syncUI();
-    }
-  }
-
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+  if (mod && key === 'z') {
     event.preventDefault();
-    if (event.shiftKey) redo();
-    else undo();
+    if (event.shiftKey) void editor.redo();
+    else void editor.undo();
+    return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
+  if (mod && key === 'y') {
     event.preventDefault();
-    redo();
+    void editor.redo();
+    return;
   }
+  if (mod && key === 'd') {
+    event.preventDefault();
+    void editor.duplicate();
+    return;
+  }
+  if (mod && key === 'g') {
+    event.preventDefault();
+    if (event.shiftKey) editor.ungroup();
+    else editor.group();
+    return;
+  }
+  if (mod && key === 'a') {
+    event.preventDefault();
+    editor.selectAll();
+    return;
+  }
+  if (mod && key === 's') {
+    event.preventDefault();
+    void saveFile(null, editor.toProjectString(), `photoedit-project-${stamp()}.json`, 'application/json');
+    setStatus('Project file is ready.');
+    return;
+  }
+  if (mod || event.altKey) return;
+
+  if (key === 'delete' || key === 'backspace') {
+    event.preventDefault();
+    editor.deleteSelection();
+    return;
+  }
+  if (key === 'escape') {
+    if (editor.tool === 'pen' || editor.tool === 'crop') editor.cancelToolAction();
+    else editor.deselect();
+    return;
+  }
+  if (key === 'enter' && editor.tool === 'pen') {
+    event.preventDefault();
+    editor.finishPen();
+    return;
+  }
+  if (key.startsWith('arrow')) {
+    if (!editor.getSelection().length) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 10 : 1;
+    const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0;
+    const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0;
+    editor.nudge(dx, dy);
+    return;
+  }
+  const toolKeys: Record<string, ToolId> = {
+    v: 'select', t: 'text', p: 'pen', b: 'brush', r: 'rect', e: 'ellipse', l: 'line', s: 'star', c: 'crop',
+  };
+  if (toolKeys[key]) {
+    editor.setTool(toolKeys[key]);
+    return;
+  }
+  if (key === '+' || key === '=') {
+    editor.zoomIn();
+    return;
+  }
+  if (key === '-') {
+    editor.zoomOut();
+    return;
+  }
+  if (key === '0') editor.zoomFit();
 });
 
-/* Drag and drop images */
+/* ------------------------------------------------------------------ */
+/* Drag and drop                                                       */
+/* ------------------------------------------------------------------ */
+
 ['dragover', 'drop'].forEach((type) => {
   wrap.addEventListener(type, (event) => {
     event.preventDefault();
     if (type === 'drop') {
-      const file = (event as DragEvent).dataTransfer?.files?.[0];
-      if (file) importFile(file);
+      const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
+      if (files.length) {
+        editor.importFiles(files).catch((error) => {
+          console.error(error);
+          setStatus('Could not load that image.');
+        });
+      }
     }
   });
 });
 
-/* Resize fit */
+/* ------------------------------------------------------------------ */
+/* Resize & orientation                                                */
+/* ------------------------------------------------------------------ */
+
 let fitTimer: number | undefined;
-window.addEventListener('resize', () => {
+function handleResize() {
   window.clearTimeout(fitTimer);
-  fitTimer = window.setTimeout(fitCanvas, 120);
+  fitTimer = window.setTimeout(() => {
+    if (!isMobile()) inspector.classList.remove('open');
+    editor.fit();
+    syncDock();
+  }, 100);
+}
+window.addEventListener('resize', handleResize);
+window.addEventListener('orientationchange', handleResize);
+if (window.matchMedia) {
+  const mq = window.matchMedia('(max-width: 760px)');
+  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', handleResize);
+  else if (typeof (mq as any).addListener === 'function') (mq as any).addListener(handleResize);
+}
+
+/* ------------------------------------------------------------------ */
+/* Start                                                               */
+/* ------------------------------------------------------------------ */
+
+editor.setTool('select', { quiet: true });
+requestAnimationFrame(() => {
+  editor.fit();
+  syncUI();
+  setStatus('Import a photo, add text, or pick a shape to start.');
 });
-
-/* Start */
-fitCanvas();
-pushHistory();
-syncUI();
-setStatus('Import an image or add text to start.');
-
-/* Type check helper so FabricObject import is used */
-export type { FabricObject };
