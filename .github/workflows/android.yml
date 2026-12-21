@@ -13,6 +13,9 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     name: Build and publish Android APK
