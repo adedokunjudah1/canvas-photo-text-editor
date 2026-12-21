@@ -30,6 +30,7 @@
             <strong>PhotoEdit</strong>
             <small>Graphic design · Photo · Text · Vector</small>
           </span>
+          <span class="version-pill" id="app-version" title="App version">v2.0.0</span>
         </div>
 
         <div class="top-actions">
@@ -72,9 +73,13 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M12 5v14" /></svg>
             <span>Text</span>
           </button>
-          <button class="tool" data-tool="pen" title="Pen: tap points to draw a curve (P)" aria-label="Pen">
+          <button class="tool" data-tool="pen" title="Curve: tap points to draw a smooth curve (P)" aria-label="Curve">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1L19 8.5 15.5 5 5 15.5z" /><path d="M13.5 7l3.5 3.5" /></svg>
-            <span>Pen</span>
+            <span>Curve</span>
+          </button>
+          <button class="tool" data-tool="node" title="Nodes: edit curve points (N)" aria-label="Nodes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18C8 8 16 8 19 18" /><circle cx="5" cy="18" r="1.7" /><circle cx="12" cy="10.6" r="1.7" /><circle cx="19" cy="18" r="1.7" /></svg>
+            <span>Nodes</span>
           </button>
           <button class="tool" data-tool="brush" title="Freehand brush (B)" aria-label="Freehand brush">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20c3.5 0 5.5-1 6.5-4l8-9-3-3-9 8C4 13 3 15 4 20z" /></svg>
@@ -128,6 +133,8 @@
           <nav class="tabs" id="panel-tabs" aria-label="Panels">
             <button class="tab-btn active" data-tab="style">Style</button>
             <button class="tab-btn" data-tab="text">Text</button>
+            <button class="tab-btn" data-tab="vector">Vector</button>
+            <button class="tab-btn" data-tab="color">Color</button>
             <button class="tab-btn" data-tab="layers">Layers</button>
             <button class="tab-btn" data-tab="filters">Filters</button>
             <button class="tab-btn" data-tab="canvas">Canvas</button>
@@ -259,9 +266,13 @@
               <div class="sec" id="text-props">
                 <h4>Typography</h4>
                 <label class="row">
+                  <span>Find</span>
+                  <input type="search" id="font-search" class="search" placeholder="Search 180+ fonts" autocomplete="off" aria-label="Search fonts" />
+                </label>
+                <label class="row">
                   <span>Font</span>
                   <select id="font-family" aria-label="Font family">
-                    <option value="Inter, system-ui, Arial, sans-serif">Inter / Sans</option>
+                    <option value="'Inter', system-ui, Arial, sans-serif">Inter / Sans</option>
                     <option value="Georgia, 'Times New Roman', serif">Georgia</option>
                     <option value="'Times New Roman', Times, serif">Times</option>
                     <option value="Arial, Helvetica, sans-serif">Arial</option>
@@ -272,6 +283,7 @@
                     <option value="cursive">Cursive</option>
                   </select>
                 </label>
+                <p class="hint" id="font-count">Fonts are included in the app. No internet is needed.</p>
                 <label class="row">
                   <span>Size</span>
                   <span class="inline">
@@ -307,6 +319,159 @@
                   </span>
                 </label>
                 <p class="hint" id="text-hint">Select a text object to change its font and style.</p>
+              </div>
+            </section>
+
+            <!-- Vector -->
+            <section class="tab-panel" data-panel="vector">
+              <div class="sec">
+                <h4>Curves &amp; editable nodes</h4>
+                <p class="hint" id="curve-hint">Select a curve, then press Edit nodes. Drag nodes and handles on the canvas.</p>
+                <div class="seg2">
+                  <button type="button" class="act" id="edit-nodes">Edit nodes</button>
+                  <button type="button" class="act" id="toggle-curve-closed">Close curve</button>
+                </div>
+                <div class="seg3 spaced">
+                  <button type="button" class="act" id="smooth-curve">Smooth</button>
+                  <button type="button" class="act" id="corner-curve">Corner</button>
+                  <button type="button" class="act danger" id="delete-node">Delete node</button>
+                </div>
+                <p class="hint">Tap a hollow + between two nodes to add a node. Double-click a node to delete it. Press Done above the canvas when finished.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Blend</h4>
+                <label class="row">
+                  <span>Steps</span>
+                  <span class="inline">
+                    <input type="range" id="blend-steps" min="1" max="30" step="1" value="8" aria-label="Blend steps" />
+                    <output class="val" id="blend-steps-val">8</output>
+                  </span>
+                </label>
+                <button type="button" class="act wide" id="apply-blend">Blend two selected objects</button>
+                <p class="hint">Select two objects. PhotoEdit puts the steps between them and groups the steps. Position, size, angle and color change step by step.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Envelope</h4>
+                <label class="row">
+                  <span>Shape</span>
+                  <select id="envelope-preset" aria-label="Envelope shape">
+                    <option value="bulge">Bulge</option>
+                    <option value="pinch">Pinch</option>
+                    <option value="arc">Arc</option>
+                    <option value="wave">Wave</option>
+                    <option value="flag">Flag</option>
+                    <option value="perspective">Perspective</option>
+                  </select>
+                </label>
+                <label class="row">
+                  <span>Strength</span>
+                  <span class="inline">
+                    <input type="range" id="envelope-strength" min="10" max="100" step="5" value="55" aria-label="Envelope strength" />
+                    <output class="val" id="envelope-strength-val">55</output>
+                  </span>
+                </label>
+                <button type="button" class="act wide" id="apply-envelope">Bend the selected object</button>
+                <p class="hint">Envelope bends the selected text, shape, curve or group into a new image object. Undo brings the original back.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Mesh fill</h4>
+                <div class="seg2">
+                  <label class="row tight"><span>Rows</span><select id="mesh-rows" aria-label="Mesh rows"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+                  <label class="row tight"><span>Cols</span><select id="mesh-cols" aria-label="Mesh columns"><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+                </div>
+                <div class="mesh-wrap">
+                  <img id="mesh-preview" class="mesh-preview" alt="Mesh color preview" />
+                  <div id="mesh-grid" class="mesh-grid" aria-label="Mesh color points"></div>
+                </div>
+                <button type="button" class="act wide" id="apply-mesh">Apply mesh fill</button>
+                <p class="hint">Select a shape, curve or text. Change the color at each mesh point. The colors blend across the object.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Bitmap trace</h4>
+                <label class="row">
+                  <span>Mode</span>
+                  <select id="trace-mode" aria-label="Trace mode">
+                    <option value="silhouette">Silhouette</option>
+                    <option value="outline">Outline</option>
+                    <option value="colors">Colors</option>
+                  </select>
+                </label>
+                <label class="row">
+                  <span>Detail</span>
+                  <span class="inline">
+                    <input type="range" id="trace-detail" min="10" max="100" step="5" value="60" aria-label="Trace detail" />
+                    <output class="val" id="trace-detail-val">60</output>
+                  </span>
+                </label>
+                <label class="row">
+                  <span>Colors</span>
+                  <select id="trace-colors" aria-label="Trace color count">
+                    <option value="4">4 colors</option>
+                    <option value="6">6 colors</option>
+                    <option value="8" selected>8 colors</option>
+                    <option value="12">12 colors</option>
+                    <option value="16">16 colors</option>
+                  </select>
+                </label>
+                <button type="button" class="act wide" id="apply-trace">Trace selected photo</button>
+                <p class="hint">PhotoEdit turns one photo into editable vector shapes. More detail gives more nodes. The original photo stays in history, so Undo brings it back.</p>
+              </div>
+            </section>
+
+            <!-- Color -->
+            <section class="tab-panel" data-panel="color">
+              <div class="sec">
+                <h4>Selected color</h4>
+                <div class="color-readout">
+                  <span class="color-preview" id="color-preview" aria-hidden="true"></span>
+                  <div>
+                    <strong id="color-hex">#3B82F6</strong>
+                    <small id="color-source">Next shape or text fill</small>
+                  </div>
+                </div>
+                <p class="hint" id="color-rgb">RGB 59, 130, 246</p>
+                <p class="hint" id="color-hsl">HSL 217°, 91%, 60%</p>
+                <p class="hint" id="color-cmyk">CMYK 76%, 47%, 0%, 4%</p>
+              </div>
+
+              <div class="sec">
+                <h4>CMYK editor</h4>
+                <div class="cmyk-grid">
+                  <label><span>C</span><input type="number" id="cmyk-c" min="0" max="100" step="1" value="76" /></label>
+                  <label><span>M</span><input type="number" id="cmyk-m" min="0" max="100" step="1" value="47" /></label>
+                  <label><span>Y</span><input type="number" id="cmyk-y" min="0" max="100" step="1" value="0" /></label>
+                  <label><span>K</span><input type="number" id="cmyk-k" min="0" max="100" step="1" value="4" /></label>
+                </div>
+                <div class="seg2 spaced">
+                  <button type="button" class="act" id="apply-cmyk">Apply CMYK</button>
+                  <button type="button" class="act" id="fit-cmyk">Fit to CMYK gamut</button>
+                </div>
+                <p class="hint">Apply CMYK changes the selected color to the RGB equal of your CMYK values. Fit to CMYK gamut first converts the color to CMYK and back, so it prints closer to what you see.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Soft proof (screen preview)</h4>
+                <label class="row">
+                  <span>Proof</span>
+                  <select id="proof-mode" aria-label="Soft proof mode">
+                    <option value="none">None (true colors)</option>
+                    <option value="grayscale">Grayscale</option>
+                    <option value="cmyk">Print CMYK (approx.)</option>
+                    <option value="protanopia">Protanopia (red-blind)</option>
+                    <option value="deuteranopia">Deuteranopia (green-blind)</option>
+                    <option value="tritanopia">Tritanopia (blue-blind)</option>
+                  </select>
+                </label>
+                <p class="hint" id="proof-hint">Proof changes only the screen preview. It shows how colors look in print or to people with color vision deficiency. Export keeps the real colors.</p>
+              </div>
+
+              <div class="sec">
+                <h4>Color profile</h4>
+                <p class="hint">Working space: sRGB (IEC 61966-2.1). PNG and JPG exports use sRGB. Use the CMYK editor and soft proof for print checks.</p>
               </div>
             </section>
 
@@ -441,6 +606,7 @@
                   <button type="button" class="act" id="export-svg">SVG</button>
                 </div>
                 <p class="hint">On Android, Export opens the share sheet. Pick Files, Photos or Google Drive to save the file.</p>
+                <p class="hint version-line">PhotoEdit <span id="about-version">v2.0.0</span> · sRGB · Included fonts</p>
               </div>
             </section>
           </div>
@@ -455,6 +621,14 @@
         <button type="button" data-tab="text">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M12 5v14" /></svg>
           <span>Text</span>
+        </button>
+        <button type="button" data-tab="vector">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18C7 8 17 8 20 18" /><circle cx="4" cy="18" r="1.6" /><circle cx="12" cy="10.6" r="1.6" /><circle cx="20" cy="18" r="1.6" /></svg>
+          <span>Vector</span>
+        </button>
+        <button type="button" data-tab="color">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.6a2 2 0 0 0 0-4H13a2 2 0 0 1 0-4h3.5A4.5 4.5 0 0 0 21 8.5C21 5.5 17 3 12 3z" /><circle cx="7.6" cy="11" r="1" /><circle cx="10" cy="7.6" r="1" /><circle cx="14.4" cy="7.6" r="1" /></svg>
+          <span>Color</span>
         </button>
         <button type="button" data-tab="layers">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z" /><path d="M3 13l9 5 9-5" /></svg>
@@ -475,6 +649,20 @@
         <button type="button" class="btn primary small" id="action-apply">Apply crop</button>
         <button type="button" class="btn small" id="action-cancel">Cancel</button>
       </div>
+
+      <svg class="proof-filters" aria-hidden="true" focusable="false" width="0" height="0">
+        <defs>
+          <filter id="proof-protanopia" color-interpolation-filters="sRGB">
+            <feColorMatrix type="matrix" values="0.567 0.433 0 0 0  0.558 0.442 0 0 0  0 0.242 0.758 0 0  0 0 0 1 0" />
+          </filter>
+          <filter id="proof-deuteranopia" color-interpolation-filters="sRGB">
+            <feColorMatrix type="matrix" values="0.625 0.375 0 0 0  0.7 0.3 0 0 0  0 0.3 0.7 0 0  0 0 0 1 0" />
+          </filter>
+          <filter id="proof-tritanopia" color-interpolation-filters="sRGB">
+            <feColorMatrix type="matrix" values="0.95 0.05 0 0 0  0 0.433 0.567 0 0  0 0.475 0.525 0 0  0 0 0 1 0" />
+          </filter>
+        </defs>
+      </svg>
 
       <input id="file-input" type="file" accept="image/*" multiple hidden />
       <input id="project-input" type="file" accept=".json,application/json" hidden />

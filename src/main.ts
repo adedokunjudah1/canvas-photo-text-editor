@@ -4,11 +4,34 @@ import { ActiveSelection, FabricImage, Group, IText, Rect, type FabricObject } f
 import {
   Editor,
   type ActionBarState,
+  type EnvelopePreset,
   type FilterPreset,
   type FilterState,
   type ShadowPreset,
   type ToolId,
+  type TraceOptions,
 } from './editor';
+import type { FontDef } from './fonts';
+import {
+  BUNDLED_FONTS,
+  BUNDLED_FONT_COUNT,
+  ensureFontFamily,
+  familyFromFontValue,
+  fontValue,
+} from './fonts-loader';
+import {
+  cmykToRgb,
+  formatCmyk,
+  formatHsl,
+  formatRgb,
+  parseColor,
+  rgbToCmyk,
+  rgbToHex,
+  rgbToHsl,
+  type CMYK,
+} from './color';
+import { defaultMeshColors } from './vector-tools';
+import { APP_BUILD, APP_VERSION } from './version';
 
 /* ------------------------------------------------------------------ */
 /* DOM helpers                                                         */
@@ -22,14 +45,18 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 const $$ = <T extends HTMLElement = HTMLElement>(sel: string): T[] =>
   Array.from(document.querySelectorAll<T>(sel));
 
-type PanelName = 'style' | 'text' | 'layers' | 'filters' | 'canvas';
+type PanelName = 'style' | 'text' | 'vector' | 'color' | 'layers' | 'filters' | 'canvas';
 const PANEL_TITLES: Record<PanelName, string> = {
   style: 'Style',
   text: 'Text',
+  vector: 'Vector',
+  color: 'Color',
   layers: 'Layers',
   filters: 'Filters',
   canvas: 'Canvas',
 };
+
+type ProofMode = 'none' | 'grayscale' | 'cmyk' | 'protanopia' | 'deuteranopia' | 'tritanopia';
 
 const PALETTE = [
   '#111827', '#ffffff', '#ef4444', '#f97316', '#f59e0b', '#eab308', '#84cc16', '#22c55e',
@@ -81,6 +108,35 @@ const CANVAS_PRESETS: Record<string, [number, number]> = {
   '1050x600': [1050, 600],
 };
 
+const SYSTEM_FONTS = [
+  { label: 'Inter / Sans', family: 'Inter', value: "'Inter', system-ui, Arial, sans-serif" },
+  { label: 'Georgia', family: 'Georgia', value: "Georgia, 'Times New Roman', serif" },
+  { label: 'Times', family: 'Times New Roman', value: "'Times New Roman', Times, serif" },
+  { label: 'Arial', family: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { label: 'Verdana', family: 'Verdana', value: 'Verdana, Geneva, sans-serif' },
+  { label: 'Trebuchet', family: 'Trebuchet MS', value: "'Trebuchet MS', sans-serif" },
+  { label: 'Courier', family: 'Courier New', value: "'Courier New', monospace" },
+  { label: 'Impact', family: 'Impact', value: 'Impact, Charcoal, sans-serif' },
+  { label: 'Cursive', family: 'Cursive', value: 'cursive' },
+];
+
+const FONT_CATEGORIES: { id: FontDef['category']; label: string }[] = [
+  { id: 'Sans', label: 'Sans serif' },
+  { id: 'Serif', label: 'Serif' },
+  { id: 'Script', label: 'Script & handwriting' },
+  { id: 'Display', label: 'Display' },
+  { id: 'Mono', label: 'Monospace' },
+];
+
+const PROOF_FILTERS: Record<ProofMode, string> = {
+  none: '',
+  grayscale: 'grayscale(1)',
+  cmyk: 'saturate(0.78) contrast(0.95) brightness(1.02)',
+  protanopia: 'url(#proof-protanopia)',
+  deuteranopia: 'url(#proof-deuteranopia)',
+  tritanopia: 'url(#proof-tritanopia)',
+};
+
 const EYE_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
 const EYE_OFF_SVG =
@@ -96,11 +152,21 @@ const UNLOCK_SVG =
 
 const wrap = $('#canvas-wrap');
 const editor = new Editor($('#editor-canvas') as unknown as HTMLCanvasElement, wrap);
+// Small console hook for automation and debugging. It is not shown in the UI.
+(window as any).photoEdit = editor;
 
 let currentPanel: PanelName = 'style';
 let activeAction: ActionBarState | null = null;
+let proofMode: ProofMode = 'none';
+let meshRowsVal = 2;
+let meshColsVal = 2;
+let meshColors: string[] = defaultMeshColors(2, 2);
+let lastMeshObject: FabricObject | null = null;
+const requestedFonts = new Set<string>();
+const fontsByValue = new Map<string, { family: string; label: string }>();
 
 const isMobile = () => window.matchMedia('(max-width: 760px)').matches;
+const clampNum = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
 function setStatus(text: string) {
   $('#status').textContent = text;
@@ -136,6 +202,7 @@ const strokeWidth = $('#stroke-width') as HTMLInputElement;
 const opacity = $('#opacity') as HTMLInputElement;
 const radius = $('#radius') as HTMLInputElement;
 const fontFamily = $('#font-family') as HTMLSelectElement;
+const fontSearch = $('#font-search') as HTMLInputElement;
 const fontSize = $('#font-size') as HTMLInputElement;
 const fontSizeRange = $('#font-size-range') as HTMLInputElement;
 const lineHeight = $('#line-height') as HTMLInputElement;
@@ -148,6 +215,23 @@ const bgTransparent = $('#bg-transparent') as HTMLInputElement;
 const exportScaleSel = $('#export-scale') as HTMLSelectElement;
 const snapInput = $('#snap') as HTMLInputElement;
 const inspector = $('#inspector');
+const blendSteps = $('#blend-steps') as HTMLInputElement;
+const envelopePreset = $('#envelope-preset') as HTMLSelectElement;
+const envelopeStrength = $('#envelope-strength') as HTMLInputElement;
+const meshRowsSel = $('#mesh-rows') as HTMLSelectElement;
+const meshColsSel = $('#mesh-cols') as HTMLSelectElement;
+const meshGrid = $('#mesh-grid');
+const meshPreview = $('#mesh-preview') as HTMLImageElement;
+const traceMode = $('#trace-mode') as HTMLSelectElement;
+const traceDetail = $('#trace-detail') as HTMLInputElement;
+const traceColors = $('#trace-colors') as HTMLSelectElement;
+const proofModeSel = $('#proof-mode') as HTMLSelectElement;
+const cmykInputs: Record<'c' | 'm' | 'y' | 'k', HTMLInputElement> = {
+  c: $('#cmyk-c') as HTMLInputElement,
+  m: $('#cmyk-m') as HTMLInputElement,
+  y: $('#cmyk-y') as HTMLInputElement,
+  k: $('#cmyk-k') as HTMLInputElement,
+};
 
 const filterRanges: Record<NumericFilterKey, HTMLInputElement> = {} as any;
 const filterOutputs: Record<NumericFilterKey, HTMLOutputElement> = {} as any;
@@ -155,6 +239,114 @@ FILTER_KEYS.forEach(({ key }) => {
   filterRanges[key] = $(`#f-${key}`) as HTMLInputElement;
   filterOutputs[key] = $(`#f-${key}-val`) as HTMLOutputElement;
 });
+
+/* ------------------------------------------------------------------ */
+/* Fonts                                                               */
+/* ------------------------------------------------------------------ */
+
+function buildFontOptions(query = '') {
+  const current = fontFamily.value;
+  fontFamily.textContent = '';
+  fontsByValue.clear();
+
+  const systemGroup = document.createElement('optgroup');
+  systemGroup.label = 'System fonts';
+  SYSTEM_FONTS.forEach((f) => {
+    const option = document.createElement('option');
+    option.value = f.value;
+    option.textContent = f.label;
+    option.style.fontFamily = f.value;
+    systemGroup.appendChild(option);
+    fontsByValue.set(f.value, { family: f.family, label: f.label });
+  });
+  fontFamily.appendChild(systemGroup);
+
+  const q = query.trim().toLowerCase();
+  let shown = 0;
+  FONT_CATEGORIES.forEach((cat) => {
+    const defs = BUNDLED_FONTS.filter(
+      (f) => f.category === cat.id && (!q || f.family.toLowerCase().includes(q)),
+    );
+    if (!defs.length) return;
+    const group = document.createElement('optgroup');
+    group.label = cat.label;
+    defs.forEach((def) => {
+      const value = fontValue(def);
+      fontsByValue.set(value, { family: def.family, label: def.family });
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = def.family;
+      option.style.fontFamily = value;
+      group.appendChild(option);
+      shown += 1;
+    });
+    fontFamily.appendChild(group);
+  });
+
+  if (q && shown === 0) {
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = `No bundled font matches “${query.trim()}”`;
+    empty.disabled = true;
+    fontFamily.appendChild(empty);
+  }
+  if (current && Array.from(fontFamily.options).some((o) => o.value === current)) {
+    fontFamily.value = current;
+  }
+  $('#font-count').textContent = q
+    ? `${shown} bundled font${shown === 1 ? '' : 's'} match. ${BUNDLED_FONT_COUNT} fonts are included.`
+    : `${BUNDLED_FONT_COUNT} bundled fonts + ${SYSTEM_FONTS.length} system fonts. They work offline.`;
+}
+
+function bundledFamilyFor(value: string): string | null {
+  return familyFromFontValue(value) ?? fontsByValue.get(value)?.family ?? null;
+}
+
+function queueFontLoad(value: string) {
+  const family = familyFromFontValue(value);
+  if (!family || requestedFonts.has(family)) return;
+  requestedFonts.add(family);
+  void ensureFontFamily(family).then(() => {
+    editor.refreshTextMetrics();
+    syncUI();
+  });
+}
+
+async function loadCanvasFonts() {
+  const families = new Set<string>();
+  const visit = (obj: FabricObject) => {
+    if (obj instanceof IText && obj.fontFamily) {
+      const family = familyFromFontValue(obj.fontFamily);
+      if (family) families.add(family);
+    }
+    if (obj instanceof Group && !(obj instanceof ActiveSelection)) obj.getObjects().forEach(visit);
+  };
+  editor.canvas.getObjects().forEach(visit);
+  await Promise.all(Array.from(families).map((family) => ensureFontFamily(family)));
+  editor.refreshTextMetrics();
+  syncUI();
+}
+
+async function applyFontValue(value: string) {
+  if (!value) return;
+  const info = fontsByValue.get(value);
+  const bundled = familyFromFontValue(value);
+  if (bundled) {
+    setStatus(`Loading ${bundled}…`);
+    await ensureFontFamily(bundled);
+    editor.refreshTextMetrics();
+  }
+  editor.defaults.fontFamily = value;
+  const text = editor.singleText();
+  if (text) {
+    editor.setTextProp({ fontFamily: value });
+    editor.refreshTextMetrics();
+    setStatus(`${info?.label ?? 'Font'} applied.`);
+  } else {
+    setStatus('Font ready for new text.');
+    syncUI();
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Build dynamic controls                                              */
@@ -216,6 +408,154 @@ function buildFilterPresets() {
     filterChips.push(b);
     host.appendChild(b);
   });
+}
+
+function updateMeshPreview() {
+  meshPreview.src = editor.meshPreview(meshRowsVal, meshColsVal, meshColors);
+}
+
+function rebuildMeshGrid() {
+  meshGrid.textContent = '';
+  meshGrid.style.gridTemplateColumns = `repeat(${meshColsVal}, minmax(0, 1fr))`;
+  meshColors.forEach((color, i) => {
+    const input = document.createElement('input');
+    input.type = 'color';
+    input.value = /^#[0-9a-f]{6}$/i.test(color) ? color : '#5b8cff';
+    const title = `Mesh point row ${Math.floor(i / meshColsVal) + 1}, column ${(i % meshColsVal) + 1}`;
+    input.title = title;
+    input.setAttribute('aria-label', title);
+    input.addEventListener('input', () => {
+      meshColors[i] = input.value;
+      lastMeshObject = editor.single();
+      updateMeshPreview();
+      const obj = editor.single();
+      if (obj && !(obj instanceof FabricImage)) {
+        editor.applyMeshFill(meshRowsVal, meshColsVal, meshColors);
+        lastMeshObject = obj;
+      }
+    });
+    meshGrid.appendChild(input);
+  });
+  updateMeshPreview();
+}
+
+function resetMeshState(rows: number, cols: number) {
+  meshRowsVal = clampNum(Math.round(rows) || 2, 2, 4);
+  meshColsVal = clampNum(Math.round(cols) || 2, 2, 4);
+  meshRowsSel.value = String(meshRowsVal);
+  meshColsSel.value = String(meshColsVal);
+  meshColors = defaultMeshColors(meshRowsVal, meshColsVal);
+  lastMeshObject = editor.single();
+  rebuildMeshGrid();
+}
+
+function syncMeshUI(obj: FabricObject | null) {
+  const mesh = editor.getMeshFill();
+  if (obj !== lastMeshObject) {
+    lastMeshObject = obj;
+    if (mesh) {
+      const changed =
+        mesh.rows !== meshRowsVal ||
+        mesh.cols !== meshColsVal ||
+        mesh.colors.join('|') !== meshColors.join('|');
+      if (changed) {
+        meshRowsVal = mesh.rows;
+        meshColsVal = mesh.cols;
+        meshColors = [...mesh.colors];
+        meshRowsSel.value = String(meshRowsVal);
+        meshColsSel.value = String(meshColsVal);
+        rebuildMeshGrid();
+      }
+    }
+  }
+  updateMeshPreview();
+}
+
+/* ------------------------------------------------------------------ */
+/* Color and proof helpers                                             */
+/* ------------------------------------------------------------------ */
+
+function applyProof(mode: ProofMode) {
+  proofMode = mode;
+  proofModeSel.value = mode;
+  const container = wrap.querySelector('.canvas-container') as HTMLElement | null;
+  if (container) container.style.filter = PROOF_FILTERS[mode] ?? '';
+}
+
+function readCmyk(): CMYK {
+  const value = (input: HTMLInputElement) => clampNum(parseFloat(input.value) || 0, 0, 100);
+  return { c: value(cmykInputs.c), m: value(cmykInputs.m), y: value(cmykInputs.y), k: value(cmykInputs.k) };
+}
+
+function applyColorHex(hex: string) {
+  const target = editor.activeColor().target;
+  const lower = hex.toLowerCase();
+  editor.defaults.fill = lower;
+  fillColor.value = lower;
+  if (target === 'stroke') {
+    editor.defaults.stroke = lower;
+    strokeColor.value = lower;
+    editor.setStroke(lower);
+  } else if (target === 'fill') {
+    editor.setFill(lower);
+  } else {
+    const selected = editor.getSelection();
+    if (selected.length && selected.some((o) => o instanceof FabricImage)) {
+      setStatus('An image has no fill. The color is ready for the next shape or text.');
+    } else {
+      setStatus(`Fill color set to ${hex.toUpperCase()} for the next object.`);
+    }
+    syncUI();
+  }
+}
+
+function syncColorUI() {
+  const active = editor.activeColor();
+  const rgb = parseColor(active.hex) ?? { r: 59, g: 130, b: 246 };
+  const hex = rgbToHex(rgb);
+  const cmyk = rgbToCmyk(rgb);
+  $('#color-preview').style.background = hex;
+  $('#color-hex').textContent = hex;
+  $('#color-source').textContent = active.label;
+  $('#color-rgb').textContent = formatRgb(rgb);
+  $('#color-hsl').textContent = formatHsl(rgbToHsl(rgb));
+  $('#color-cmyk').textContent = formatCmyk(cmyk);
+  (['c', 'm', 'y', 'k'] as const).forEach((key) => {
+    if (document.activeElement !== cmykInputs[key]) cmykInputs[key].value = String(cmyk[key]);
+  });
+}
+
+function syncCurveUI() {
+  const info = editor.curveInfo();
+  const editBtn = $('#edit-nodes') as HTMLButtonElement;
+  const closeBtn = $('#toggle-curve-closed') as HTMLButtonElement;
+  const smoothBtn = $('#smooth-curve') as HTMLButtonElement;
+  const cornerBtn = $('#corner-curve') as HTMLButtonElement;
+  const deleteBtn = $('#delete-node') as HTMLButtonElement;
+  const hint = $('#curve-hint');
+
+  editBtn.disabled = !info.isCurve;
+  editBtn.textContent = info.editing ? 'Done editing' : 'Edit nodes';
+  editBtn.classList.toggle('active', info.editing);
+  closeBtn.disabled = !info.isCurve;
+  closeBtn.textContent = info.closed ? 'Open curve' : 'Close curve';
+  closeBtn.classList.toggle('active', info.isCurve && info.closed);
+  smoothBtn.disabled = !info.isCurve;
+  cornerBtn.disabled = !info.isCurve;
+  deleteBtn.disabled = !info.isCurve;
+
+  if (!info.isCurve) {
+    hint.textContent = 'Select a curve (from the Curve tool or the freehand brush), then press Edit nodes.';
+    return;
+  }
+  const plural = info.nodes === 1 ? '' : 's';
+  if (info.editing) {
+    hint.textContent = `Editing curve: ${info.nodes} node${plural}, ${info.closed ? 'closed' : 'open'}. ${
+      info.selectedNode >= 0 ? 'A node is selected.' : 'Tap a node to select it.'
+    } Drag nodes and handles on the canvas.`;
+  } else {
+    hint.textContent = `Selected curve: ${info.nodes} node${plural}, ${info.closed ? 'closed' : 'open'}. Press Edit nodes, or drag the handles on the canvas.`;
+  }
 }
 
 function pickFill(color: string) {
@@ -286,7 +626,6 @@ function syncUI() {
   ($('#redo') as HTMLButtonElement).disabled = !editor.canRedo;
 
   /* Style controls */
-  
   if (obj) {
     const fill = (obj as any).fill;
     if (!(obj instanceof FabricImage) && typeof fill === 'string' && /^#[0-9a-f]{6}$/i.test(fill)) {
@@ -325,8 +664,15 @@ function syncUI() {
   });
   $$('[data-talign]').forEach((b) => b.classList.remove('active'));
   if (text) {
-    const options = Array.from(fontFamily.options).map((o) => o.value);
-    if (text.fontFamily && options.includes(text.fontFamily)) fontFamily.value = text.fontFamily;
+    const wantedFont = text.fontFamily ?? editor.defaults.fontFamily;
+    let options = Array.from(fontFamily.options).map((o) => o.value);
+    if (wantedFont && !options.includes(wantedFont)) {
+      fontSearch.value = '';
+      buildFontOptions('');
+      options = Array.from(fontFamily.options).map((o) => o.value);
+    }
+    if (wantedFont && options.includes(wantedFont)) fontFamily.value = wantedFont;
+    if (wantedFont) queueFontLoad(wantedFont);
     fontSize.value = String(Math.round(text.fontSize));
     fontSizeRange.value = String(Math.min(240, Math.round(text.fontSize)));
     $('#bold').classList.toggle('active', text.fontWeight === 'bold' || Number(text.fontWeight) >= 600);
@@ -344,8 +690,15 @@ function syncUI() {
   } else {
     fontSize.value = String(editor.defaults.fontSize);
     fontSizeRange.value = String(Math.min(240, editor.defaults.fontSize));
-    const options = Array.from(fontFamily.options).map((o) => o.value);
-    if (options.includes(editor.defaults.fontFamily)) fontFamily.value = editor.defaults.fontFamily;
+    let options = Array.from(fontFamily.options).map((o) => o.value);
+    const wantedFont = editor.defaults.fontFamily;
+    if (wantedFont && !options.includes(wantedFont)) {
+      fontSearch.value = '';
+      buildFontOptions('');
+      options = Array.from(fontFamily.options).map((o) => o.value);
+    }
+    if (wantedFont && options.includes(wantedFont)) fontFamily.value = wantedFont;
+    if (wantedFont) queueFontLoad(wantedFont);
     ['bold', 'italic', 'underline', 'uppercase', 'text-case'].forEach((id) =>
       $('#' + id).classList.remove('active'),
     );
@@ -380,6 +733,11 @@ function syncUI() {
       filterOutputs[key].textContent = `0${unit}`;
     });
   }
+
+  /* Vector, mesh and color panels */
+  syncCurveUI();
+  syncMeshUI(obj);
+  syncColorUI();
 
   /* Canvas controls */
   if (document.activeElement !== canvasW) canvasW.value = String(editor.canvas.width);
@@ -510,7 +868,7 @@ async function saveFile(dataUrl: string | null, text: string | null, filename: s
       });
       await Share.share({
         title: filename,
-        text: 'PhotoEdit export',
+        text: `PhotoEdit ${APP_VERSION} export`,
         files: [written.uri],
       });
       setStatus('File ready. Pick Files, Photos or Google Drive to save it.');
@@ -539,7 +897,7 @@ async function saveFile(dataUrl: string | null, text: string | null, filename: s
 
 function exportAs(kind: 'png' | 'jpg' | 'svg') {
   const scale = Math.max(1, Math.min(3, parseInt(exportScaleSel.value, 10) || 1));
-  const base = `photoedit-${stamp()}`;
+  const base = `photoedit-${APP_VERSION}-${stamp()}`;
   try {
     if (kind === 'svg') {
       const svg = editor.exportSVG();
@@ -567,6 +925,11 @@ const projectInput = $('#project-input') as HTMLInputElement;
 buildSwatches();
 buildGradients();
 buildFilterPresets();
+buildFontOptions('');
+meshRowsVal = 2;
+meshColsVal = 2;
+meshColors = defaultMeshColors(2, 2);
+rebuildMeshGrid();
 
 /* Top bar */
 $('#import-image').addEventListener('click', () => fileInput.click());
@@ -611,10 +974,11 @@ $$('#mobile-dock button').forEach((b) =>
 );
 $('#sheet-close').addEventListener('click', closeSheet);
 
-/* Action bar (crop / pen) */
+/* Action bar (crop / pen / nodes) */
 $('#action-apply').addEventListener('click', () => {
   if (activeAction?.mode === 'crop') editor.applyCrop();
   else if (activeAction?.mode === 'pen') editor.finishPen();
+  else if (activeAction?.mode === 'node') editor.finishNodeEdit();
 });
 $('#action-cancel').addEventListener('click', () => editor.cancelToolAction());
 
@@ -726,15 +1090,19 @@ snapInput.addEventListener('change', () => {
 /* Text panel */
 $('#text-heading').addEventListener('click', () => {
   editor.addTextAt(undefined, undefined, { text: 'Heading', fontSize: 72, fontWeight: 'bold' });
+  syncUI();
 });
 $('#text-body').addEventListener('click', () => {
   editor.addTextAt(undefined, undefined, { text: 'Add a short description here', fontSize: 30, fontWeight: 'normal' });
+  syncUI();
 });
 
+fontSearch.addEventListener('input', () => {
+  buildFontOptions(fontSearch.value);
+  syncUI();
+});
 fontFamily.addEventListener('change', () => {
-  editor.defaults.fontFamily = fontFamily.value;
-  if (editor.singleText()) editor.setTextProp({ fontFamily: fontFamily.value });
-  else setStatus('Font ready for new text.');
+  void applyFontValue(fontFamily.value);
 });
 function applyFontSize(value: number) {
   const size = Math.max(8, Math.min(600, Math.round(value) || 48));
@@ -805,6 +1173,150 @@ charSpacing.addEventListener('input', () => {
   editor.setTextProp({ charSpacing: v });
 });
 
+/* Vector panel: curves and nodes */
+$('#edit-nodes').addEventListener('click', () => {
+  if (editor.curveInfo().editing) editor.finishNodeEdit();
+  else editor.editNodes();
+});
+$('#toggle-curve-closed').addEventListener('click', () => {
+  let info = editor.curveInfo();
+  if (!info.isCurve) {
+    setStatus('Select a curve first.');
+    return;
+  }
+  if (!info.editing) {
+    editor.editNodes();
+    info = editor.curveInfo();
+  }
+  editor.setCurveClosed(!info.closed);
+});
+$('#smooth-curve').addEventListener('click', () => {
+  if (!editor.curveInfo().isCurve) {
+    setStatus('Select a curve first.');
+    return;
+  }
+  if (!editor.curveInfo().editing) editor.editNodes();
+  editor.smoothCurve();
+});
+$('#corner-curve').addEventListener('click', () => {
+  if (!editor.curveInfo().isCurve) {
+    setStatus('Select a curve first.');
+    return;
+  }
+  if (!editor.curveInfo().editing) editor.editNodes();
+  editor.cornerCurve();
+});
+$('#delete-node').addEventListener('click', () => {
+  if (!editor.curveInfo().editing) editor.editNodes();
+  editor.deleteSelectedNode();
+});
+
+/* Vector panel: blend */
+blendSteps.addEventListener('input', () => {
+  $('#blend-steps-val').textContent = blendSteps.value;
+});
+$('#apply-blend').addEventListener('click', async () => {
+  const btn = $('#apply-blend') as HTMLButtonElement;
+  btn.disabled = true;
+  try {
+    await editor.blend(parseInt(blendSteps.value, 10) || 8);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* Vector panel: envelope */
+envelopeStrength.addEventListener('input', () => {
+  $('#envelope-strength-val').textContent = envelopeStrength.value;
+});
+$('#apply-envelope').addEventListener('click', async () => {
+  if (!editor.getSelection().length) {
+    setStatus('Select one object to apply an envelope.');
+    return;
+  }
+  const btn = $('#apply-envelope') as HTMLButtonElement;
+  btn.disabled = true;
+  btn.textContent = 'Bending…';
+  try {
+    await editor.applyEnvelope(
+      envelopePreset.value as EnvelopePreset,
+      (parseInt(envelopeStrength.value, 10) || 55) / 100,
+    );
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Bend the selected object';
+  }
+});
+
+/* Vector panel: mesh fill */
+function onMeshShapeChange() {
+  meshRowsVal = clampNum(parseInt(meshRowsSel.value, 10) || 2, 2, 4);
+  meshColsVal = clampNum(parseInt(meshColsSel.value, 10) || 2, 2, 4);
+  meshColors = defaultMeshColors(meshRowsVal, meshColsVal);
+  lastMeshObject = editor.single();
+  rebuildMeshGrid();
+}
+meshRowsSel.addEventListener('change', onMeshShapeChange);
+meshColsSel.addEventListener('change', onMeshShapeChange);
+$('#apply-mesh').addEventListener('click', () => {
+  const obj = editor.single();
+  if (!obj) {
+    setStatus('Select a shape, curve or text object for a mesh fill.');
+    return;
+  }
+  if (obj instanceof FabricImage) {
+    setStatus('A photo cannot take a fill. Select a shape, curve or text object.');
+    return;
+  }
+  lastMeshObject = obj;
+  editor.applyMeshFill(meshRowsVal, meshColsVal, meshColors);
+});
+
+/* Vector panel: bitmap trace */
+traceDetail.addEventListener('input', () => {
+  $('#trace-detail-val').textContent = traceDetail.value;
+});
+$('#apply-trace').addEventListener('click', async () => {
+  if (!editor.singleImage()) {
+    setStatus('Select one photo on the canvas to trace it.');
+    return;
+  }
+  const btn = $('#apply-trace') as HTMLButtonElement;
+  btn.disabled = true;
+  btn.textContent = 'Tracing…';
+  try {
+    await editor.traceSelectedImage({
+      mode: traceMode.value as TraceOptions['mode'],
+      detail: parseInt(traceDetail.value, 10) || 60,
+      colors: parseInt(traceColors.value, 10) || 8,
+    });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Trace selected photo';
+  }
+});
+
+/* Color panel */
+$('#apply-cmyk').addEventListener('click', () => {
+  const cmyk = readCmyk();
+  const hex = rgbToHex(cmykToRgb(cmyk));
+  applyColorHex(hex);
+  setStatus(`CMYK ${cmyk.c}/${cmyk.m}/${cmyk.y}/${cmyk.k} applied as ${hex}.`);
+});
+$('#fit-cmyk').addEventListener('click', () => {
+  const current = editor.activeColor();
+  const rgb = parseColor(current.hex) ?? { r: 59, g: 130, b: 246 };
+  const hex = rgbToHex(cmykToRgb(rgbToCmyk(rgb)));
+  applyColorHex(hex);
+  setStatus(`Color fitted to CMYK gamut: ${current.hex} → ${hex}.`);
+});
+proofModeSel.addEventListener('change', () => {
+  applyProof(proofModeSel.value as ProofMode);
+  setStatus(
+    proofMode === 'none' ? 'Soft proof is off. Colors are true.' : 'Soft proof is on. The screen preview changed. Export keeps the real colors.',
+  );
+});
+
 /* Filters */
 FILTER_KEYS.forEach(({ key }) => {
   filterRanges[key].addEventListener('input', () => {
@@ -844,7 +1356,8 @@ projectInput.addEventListener('change', async () => {
   projectInput.value = '';
   if (!file) return;
   try {
-    await editor.loadProject(await file.text());
+    const ok = await editor.loadProject(await file.text());
+    if (ok) await loadCanvasFonts();
   } catch (error) {
     console.error(error);
     setStatus('Could not read that project file.');
@@ -913,11 +1426,12 @@ window.addEventListener('keydown', (event) => {
 
   if (key === 'delete' || key === 'backspace') {
     event.preventDefault();
-    editor.deleteSelection();
+    if (editor.tool === 'node') editor.deleteSelectedNode();
+    else editor.deleteSelection();
     return;
   }
   if (key === 'escape') {
-    if (editor.tool === 'pen' || editor.tool === 'crop') editor.cancelToolAction();
+    if (editor.tool === 'pen' || editor.tool === 'crop' || editor.tool === 'node') editor.cancelToolAction();
     else editor.deselect();
     return;
   }
@@ -936,7 +1450,7 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   const toolKeys: Record<string, ToolId> = {
-    v: 'select', t: 'text', p: 'pen', b: 'brush', r: 'rect', e: 'ellipse', l: 'line', s: 'star', c: 'crop',
+    v: 'select', t: 'text', p: 'pen', n: 'node', b: 'brush', r: 'rect', e: 'ellipse', l: 'line', s: 'star', c: 'crop',
   };
   if (toolKeys[key]) {
     editor.setTool(toolKeys[key]);
@@ -997,9 +1511,15 @@ if (window.matchMedia) {
 /* Start                                                               */
 /* ------------------------------------------------------------------ */
 
+$('#app-version').textContent = `v${APP_VERSION}`;
+$('#about-version').textContent = `v${APP_VERSION} · build ${APP_BUILD}`;
+document.title = `PhotoEdit ${APP_VERSION} — Graphic design, text editor, Photoshop, illustration & vector software`;
+
 editor.setTool('select', { quiet: true });
 requestAnimationFrame(() => {
   editor.fit();
+  applyProof(proofMode);
+  buildFontOptions('');
   syncUI();
-  setStatus('Import a photo, add text, or pick a shape to start.');
+  setStatus(`PhotoEdit ${APP_VERSION} is ready. Import a photo, add text, or draw a shape.`);
 });

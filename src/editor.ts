@@ -2,6 +2,7 @@ import {
   ActiveSelection,
   Canvas,
   Canvas2dFilterBackend,
+  Circle,
   Ellipse,
   FabricImage,
   FabricObject,
@@ -10,15 +11,38 @@ import {
   IText,
   Line,
   Path,
+  Pattern,
   PencilBrush,
+  Point,
   Polygon,
   Polyline,
   Rect,
   Shadow,
+  StaticCanvas,
   Triangle,
   filters,
   setFilterBackend,
 } from 'fabric';
+import { mixColor, parseColor, rgbToHex } from './color';
+import {
+  cornerNodes,
+  createMeshCanvas,
+  curveMidpoint,
+  curvePathData,
+  nodesFromPoints,
+  smoothNodes,
+  splitCurveSegment,
+  traceImageData,
+  transformNodes,
+  warpCanvas,
+  type CurveNode,
+  type EnvelopePreset,
+  type TraceOptions,
+  type XY,
+} from './vector-tools';
+import { APP_VERSION } from './version';
+
+export type { EnvelopePreset, TraceOptions };
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -28,6 +52,7 @@ export type ToolId =
   | 'select'
   | 'text'
   | 'pen'
+  | 'node'
   | 'brush'
   | 'rect'
   | 'ellipse'
@@ -86,9 +111,35 @@ export interface Defaults {
 }
 
 export interface ActionBarState {
-  mode: 'crop' | 'pen';
+  mode: 'crop' | 'pen' | 'node';
   text: string;
   applyLabel: string;
+}
+
+export interface CurveInfo {
+  isCurve: boolean;
+  editing: boolean;
+  closed: boolean;
+  nodes: number;
+  selectedNode: number;
+}
+
+export interface ColorTarget {
+  hex: string;
+  target: 'fill' | 'stroke' | 'default';
+  label: string;
+}
+
+export interface MeshFillState {
+  rows: number;
+  cols: number;
+  colors: string[];
+}
+
+export interface BlendInfo {
+  steps: number;
+  from: string;
+  to: string;
 }
 
 interface HistoryEntry {
@@ -97,7 +148,13 @@ interface HistoryEntry {
   height: number;
 }
 
-type XY = { x: number; y: number };
+interface NodeEditState {
+  path: Path;
+  nodes: CurveNode[];
+  closed: boolean;
+  selected: number;
+  drag: { kind: 'anchor' | 'in' | 'out'; index: number } | null;
+}
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -107,20 +164,8 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-function smoothPath(points: XY[]): string {
-  if (points.length < 2) return '';
-  const f = (n: number) => Math.round(n * 100) / 100;
-  let d = `M ${f(points[0].x)} ${f(points[0].y)}`;
-  for (let i = 1; i < points.length - 1; i += 1) {
-    const p = points[i];
-    const next = points[i + 1];
-    const midX = (p.x + next.x) / 2;
-    const midY = (p.y + next.y) / 2;
-    d += ` Q ${f(p.x)} ${f(p.y)} ${f(midX)} ${f(midY)}`;
-  }
-  const last = points[points.length - 1];
-  d += ` L ${f(last.x)} ${f(last.y)}`;
-  return d;
+function lerp(a: number, b: number, t: number) {
+  return a + (b - a) * t;
 }
 
 function starPoints(spikes = 5, outer = 50, inner = 20): XY[] {
@@ -135,6 +180,10 @@ function starPoints(spikes = 5, outer = 50, inner = 20): XY[] {
 
 function getFilterState(img: FabricImage): FilterState {
   return { ...DEFAULT_FILTERS, ...((img as any).filterState ?? {}) };
+}
+
+function isCurvePath(obj: FabricObject | null): obj is Path {
+  return !!obj && obj instanceof Path;
 }
 
 /* ------------------------------------------------------------------ */
@@ -154,7 +203,7 @@ export class Editor {
     fill: '#3b82f6',
     stroke: '#111827',
     strokeWidth: 0,
-    fontFamily: 'Inter, system-ui, Arial, sans-serif',
+    fontFamily: "'Inter', system-ui, Arial, sans-serif",
     fontSize: 48,
   };
 
@@ -177,11 +226,22 @@ export class Editor {
   private penPoints: XY[] = [];
   private penPreview: Polyline | null = null;
   private penListening = false;
+  private nodeEdit: NodeEditState | null = null;
 
   constructor(canvasEl: HTMLCanvasElement, wrap: HTMLElement) {
     this.wrap = wrap;
     setFilterBackend(new Canvas2dFilterBackend());
-    FabricObject.customProperties = ['filterState', 'layerName', 'locked'];
+    FabricObject.customProperties = [
+      'filterState',
+      'layerName',
+      'locked',
+      'curveNodes',
+      'curveClosed',
+      'meshFill',
+      'blendInfo',
+      'traceInfo',
+      'envelopeInfo',
+    ];
 
     this.canvas = new Canvas(canvasEl, {
       width: 1080,
@@ -232,8 +292,15 @@ export class Editor {
     });
     if (!this.penListening) {
       this.penListening = true;
-      c.upperCanvasEl.addEventListener('dblclick', () => {
-        if (this.tool === 'pen') this.finishPen();
+      c.upperCanvasEl.addEventListener('dblclick', (event: MouseEvent) => {
+        if (this.tool === 'pen') {
+          this.finishPen();
+          return;
+        }
+        if (this.tool === 'node' && this.nodeEdit) {
+          const p = this.canvas.getScenePoint(event as any);
+          this.nodeDoubleClick({ x: p.x, y: p.y });
+        }
       });
     }
   }
@@ -291,6 +358,7 @@ export class Editor {
   private async restore(entry: HistoryEntry) {
     this.restoring = true;
     try {
+      this.clearNodeEdit();
       this.cancelPen();
       this.clearCrop();
       this.drawing = null;
@@ -299,7 +367,7 @@ export class Editor {
       this.canvas.getObjects().forEach((obj) => {
         if (obj instanceof FabricImage && (obj as any).filterState) this.applyFilters(obj);
       });
-      this.setTool(this.tool, { quiet: true });
+      this.setTool(this.tool === 'node' ? 'node' : this.tool, { quiet: true });
       this.canvas.requestRenderAll();
       this.fit();
     } finally {
@@ -398,6 +466,7 @@ export class Editor {
     if (this.tool !== next) {
       if (this.tool === 'pen') this.cancelPen();
       if (this.tool === 'crop') this.clearCrop();
+      if (this.tool === 'node') this.clearNodeEdit();
       this.drawing = null;
     }
     this.tool = next;
@@ -405,7 +474,7 @@ export class Editor {
     this.canvas.isDrawingMode = next === 'brush';
     const interactive = next === 'select' || next === 'text';
     this.canvas.getObjects().forEach((o) => {
-      if ((o as any).__temp || (o as any).__drawing) return;
+      if ((o as any).__temp || (o as any).__drawing || (o as any).__nodeControl) return;
       this.applyInteraction(o, interactive);
     });
     if (next === 'brush') {
@@ -420,8 +489,26 @@ export class Editor {
     } else if (next === 'pen') {
       this.onActionBar({
         mode: 'pen',
-        text: 'Tap to add points. Double-click, press Enter or Finish to close the path.',
-        applyLabel: 'Finish path',
+        text: 'Tap to add curve points. Double-click, press Enter or Finish to end the curve.',
+        applyLabel: 'Finish curve',
+      });
+    } else if (next === 'node') {
+      if (!this.nodeEdit) {
+        const target = this.single();
+        if (isCurvePath(target)) this.beginNodeEdit(target);
+      }
+      const hasCurve = !!this.nodeEdit;
+      if (!opts.quiet) {
+        this.onStatus(
+          hasCurve ? 'Edit nodes: drag a node or handle. Tap + to add a node.' : 'Select a curve in Select mode, then press Nodes. You can also click a curve here.',
+        );
+      }
+      this.onActionBar({
+        mode: 'node',
+        text: hasCurve
+          ? 'Drag nodes or handles. Tap + to add a node. Double-click a node to delete it.'
+          : 'Click a curve to edit its nodes, then press Done.',
+        applyLabel: 'Done',
       });
     } else {
       this.onActionBar(null);
@@ -465,7 +552,9 @@ export class Editor {
   private onMouseDown(opt: any) {
     if (this.restoring) return;
     const p = this.scenePoint(opt.e);
-    if (this.tool === 'crop') {
+    if (this.tool === 'node') {
+      this.nodeMouseDown(p);
+    } else if (this.tool === 'crop') {
       this.startCrop(p);
     } else if (this.tool === 'pen') {
       this.addPenPoint(p);
@@ -485,6 +574,10 @@ export class Editor {
 
   private onMouseMove(opt: any) {
     const p = this.scenePoint(opt.e);
+    if (this.tool === 'node') {
+      this.nodeMouseMove(p);
+      return;
+    }
     if (this.drawing) {
       this.updateShapeDrag(p);
       return;
@@ -504,6 +597,10 @@ export class Editor {
   }
 
   private onMouseUp(opt: any) {
+    if (this.tool === 'node') {
+      this.nodeMouseUp();
+      return;
+    }
     if (!this.drawing) return;
     const p = this.scenePoint(opt.e);
     this.finishShapeDrag(p);
@@ -633,8 +730,8 @@ export class Editor {
   private penHint() {
     this.onActionBar({
       mode: 'pen',
-      text: `${this.penPoints.length} point${this.penPoints.length === 1 ? '' : 's'}. Double-click, press Enter or Finish to close the path.`,
-      applyLabel: 'Finish path',
+      text: `${this.penPoints.length} point${this.penPoints.length === 1 ? '' : 's'}. Double-click, press Enter or Finish to end the curve.`,
+      applyLabel: 'Finish curve',
     });
   }
 
@@ -679,6 +776,7 @@ export class Editor {
     this.canvas.requestRenderAll();
   }
 
+  /** Finish the pen curve. The path stores editable Bezier nodes. */
   finishPen() {
     if (this.tool !== 'pen') return;
     if (this.penPoints.length < 2) {
@@ -692,8 +790,9 @@ export class Editor {
     if (this.penPreview) this.canvas.remove(this.penPreview);
     this.penPreview = null;
     this.historyPaused = false;
+    const nodes = nodesFromPoints(points, false);
     const strokeWidth = Math.max(2, this.defaults.strokeWidth || 3);
-    const path = new Path(smoothPath(points), {
+    const path = new Path(curvePathData(nodes, false), {
       fill: '',
       stroke: this.defaults.stroke || '#111827',
       strokeWidth,
@@ -701,9 +800,12 @@ export class Editor {
       strokeLineJoin: 'round',
       selectable: false,
       evented: false,
+      objectCaching: false,
     });
-    (path as any).layerName = `Path ${++this.counters.path}`;
+    (path as any).layerName = `Curve ${++this.counters.path}`;
     (path as any).locked = false;
+    (path as any).curveNodes = nodes;
+    (path as any).curveClosed = false;
     this.setTool('select');
     this.canvas.add(path);
     this.applyFlags(path);
@@ -711,7 +813,7 @@ export class Editor {
     path.setCoords();
     this.pushHistory();
     this.onChange();
-    this.onStatus('Path added. Drag the handles to resize it.');
+    this.onStatus('Curve added. Press Nodes, or use the Vector tab, to edit its points.');
   }
 
   private handlePathCreated(path: Path) {
@@ -729,16 +831,520 @@ export class Editor {
     path.setCoords();
     this.pushHistory();
     this.onChange();
-    this.onStatus('Freehand stroke added.');
+    this.onStatus('Freehand stroke added. Press Nodes to edit its curve points.');
   }
 
   cancelToolAction() {
-    if (this.tool === 'pen') {
+    if (this.tool === 'node') {
+      this.finishNodeEdit();
+    } else if (this.tool === 'pen') {
       this.cancelPen();
       this.setTool('select');
     } else if (this.tool === 'crop') {
       this.setTool('select');
     }
+  }
+
+  /* ------------------------- curves / nodes ----------------------- */
+
+  private findPathAt(p: XY): Path | null {
+    const point = new Point(p.x, p.y);
+    const objs = this.canvas.getObjects().slice().reverse();
+    for (const obj of objs) {
+      if (!(obj instanceof Path) || (obj as any).__temp || (obj as any).__nodeControl) continue;
+      if (obj.visible === false || (obj as any).locked) continue;
+      if (obj.containsPoint(point)) return obj;
+    }
+    return null;
+  }
+
+  /** Read anchors and handles from any Fabric path (SVG, brush, or old project). */
+  private nodesFromFabricPath(path: Path): { nodes: CurveNode[]; closed: boolean } {
+    const cmds = (path.path ?? []) as any[];
+    const nodes: CurveNode[] = [];
+    let closed = false;
+    let cx = 0;
+    let cy = 0;
+    const pushNode = (x: number, y: number, inX = x, inY = y, outX = x, outY = y) => {
+      const node: CurveNode = { x, y, inX, inY, outX, outY };
+      nodes.push(node);
+      return node;
+    };
+    for (const cmd of cmds) {
+      const op = cmd[0];
+      if (op === 'M') {
+        cx = cmd[1];
+        cy = cmd[2];
+        const last = nodes[nodes.length - 1];
+        if (!last || Math.hypot(last.x - cx, last.y - cy) > 0.01) pushNode(cx, cy);
+      } else if (op === 'L') {
+        cx = cmd[1];
+        cy = cmd[2];
+        pushNode(cx, cy);
+      } else if (op === 'C') {
+        const last = nodes[nodes.length - 1];
+        if (last) {
+          last.outX = cmd[1];
+          last.outY = cmd[2];
+        }
+        cx = cmd[5];
+        cy = cmd[6];
+        pushNode(cx, cy, cmd[3], cmd[4], cx, cy);
+      } else if (op === 'Q') {
+        const qx = cmd[1];
+        const qy = cmd[2];
+        const ex = cmd[3];
+        const ey = cmd[4];
+        const last = nodes[nodes.length - 1];
+        if (last) {
+          last.outX = cx + ((qx - cx) * 2) / 3;
+          last.outY = cy + ((qy - cy) * 2) / 3;
+        }
+        pushNode(ex, ey, ex + ((qx - ex) * 2) / 3, ey + ((qy - ey) * 2) / 3, ex, ey);
+        cx = ex;
+        cy = ey;
+      } else if (op === 'Z') {
+        closed = true;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (first && last && nodes.length > 1 && Math.hypot(last.x - first.x, last.y - first.y) < 0.01) {
+          first.inX = last.inX;
+          first.inY = last.inY;
+          nodes.pop();
+        }
+      }
+    }
+    if (nodes.length < 2) {
+      const left = path.left ?? 0;
+      const top = path.top ?? 0;
+      const w = path.width || 40;
+      const h = path.height || 40;
+      return {
+        closed: true,
+        nodes: [
+          { x: left - w / 2, y: top - h / 2, inX: left - w / 2, inY: top - h / 2, outX: left - w / 2, outY: top - h / 2 },
+          { x: left + w / 2, y: top - h / 2, inX: left + w / 2, inY: top - h / 2, outX: left + w / 2, outY: top - h / 2 },
+          { x: left + w / 2, y: top + h / 2, inX: left + w / 2, inY: top + h / 2, outX: left + w / 2, outY: top + h / 2 },
+          { x: left - w / 2, y: top + h / 2, inX: left - w / 2, inY: top + h / 2, outX: left - w / 2, outY: top + h / 2 },
+        ],
+      };
+    }
+    return { nodes, closed: closed && nodes.length >= 3 };
+  }
+
+  private beginNodeEdit(path: Path) {
+    let nodes: CurveNode[] | undefined = Array.isArray((path as any).curveNodes)
+      ? ((path as any).curveNodes as CurveNode[]).map((n) => ({ ...n }))
+      : undefined;
+    let closed = !!(path as any).curveClosed;
+    if (!nodes || nodes.length < 2) {
+      const extracted = this.nodesFromFabricPath(path);
+      nodes = extracted.nodes;
+      closed = extracted.closed;
+    } else {
+      // Saved nodes live in the path command space. Move them to path-local space,
+      // then apply the object transform so rotation and scale are baked into the nodes.
+      const off = path.pathOffset ?? new Point(0, 0);
+      const localNodes = nodes.map((n) => ({
+        ...n,
+        x: n.x - off.x,
+        y: n.y - off.y,
+        inX: n.inX - off.x,
+        inY: n.inY - off.y,
+        outX: n.outX - off.x,
+        outY: n.outY - off.y,
+      }));
+      nodes = transformNodes(localNodes, path.calcTransformMatrix() as [number, number, number, number, number, number]);
+    }
+    if (closed && nodes.length < 3) closed = false;
+
+    const fresh = new Path(curvePathData(nodes, closed), {
+      fill: path.fill,
+      stroke: path.stroke,
+      strokeWidth: path.strokeWidth,
+      strokeLineCap: path.strokeLineCap,
+      strokeLineJoin: path.strokeLineJoin,
+      strokeDashArray: path.strokeDashArray,
+      strokeUniform: path.strokeUniform,
+      opacity: path.opacity,
+      shadow: path.shadow,
+      globalCompositeOperation: path.globalCompositeOperation,
+      selectable: false,
+      evented: false,
+      objectCaching: false,
+    } as any);
+    (fresh as any).layerName = (path as any).layerName || `Curve ${++this.counters.path}`;
+    (fresh as any).locked = false;
+    (fresh as any).curveNodes = nodes;
+    (fresh as any).curveClosed = closed;
+
+    const index = this.canvas.getObjects().indexOf(path);
+    const active = this.canvas.getActiveObjects();
+    this.historyPaused = true;
+    this.canvas.discardActiveObject();
+    this.canvas.remove(path);
+    if (index >= 0) this.canvas.insertAt(index, fresh);
+    else this.canvas.add(fresh);
+    this.historyPaused = false;
+    this.applyInteraction(fresh, false);
+    this.nodeEdit = { path: fresh, nodes: nodes.map((n) => ({ ...n })), closed, selected: -1, drag: null };
+    this.renderNodeControls();
+    this.canvas.requestRenderAll();
+    this.onChange();
+    if (active.includes(path)) this.onStatus('Nodes are shown. Drag a node or handle. Tap + to add a node.');
+  }
+
+  /** Public entry for the "Edit nodes" buttons. */
+  editNodes(path?: Path) {
+    if (path) this.selectObject(path);
+    if (this.tool !== 'node') {
+      this.setTool('node');
+      return;
+    }
+    if (!this.nodeEdit) {
+      const target = this.single();
+      if (isCurvePath(target)) this.beginNodeEdit(target);
+      else this.onStatus('Select a curve first, then press Nodes.');
+    }
+  }
+
+  private clearNodeControls() {
+    const controls = this.canvas.getObjects().filter((o) => (o as any).__nodeControl);
+    if (!controls.length) return;
+    const wasPaused = this.historyPaused;
+    this.historyPaused = true;
+    this.canvas.remove(...controls);
+    this.historyPaused = wasPaused;
+  }
+
+  private clearNodeEdit() {
+    this.clearNodeControls();
+    this.nodeEdit = null;
+  }
+
+  private renderNodeControls() {
+    if (!this.nodeEdit) return;
+    const e = this.nodeEdit;
+    const scale = Math.max(0.05, this.baseScale * this.zoom);
+    const r = 7.5 / scale;
+    const hr = 5.5 / scale;
+    const wasPaused = this.historyPaused;
+    this.historyPaused = true;
+    this.clearNodeControls();
+    const add = (obj: FabricObject) => {
+      (obj as any).__temp = true;
+      (obj as any).__nodeControl = true;
+      (obj as any).excludeFromExport = true;
+      obj.set({ selectable: false, evented: false, objectCaching: false });
+      this.canvas.add(obj);
+    };
+    const sel = e.selected >= 0 ? e.nodes[e.selected] : null;
+    if (sel) {
+      const handles: { x: number; y: number }[] = [
+        { x: sel.inX, y: sel.inY },
+        { x: sel.outX, y: sel.outY },
+      ];
+      handles.forEach((h) => {
+        if (Math.hypot(h.x - sel.x, h.y - sel.y) < 0.5) return;
+        add(
+          new Line([sel.x, sel.y, h.x, h.y], {
+            stroke: '#5b8cff',
+            strokeWidth: 1.5 / scale,
+            selectable: false,
+            evented: false,
+          }),
+        );
+        add(
+          new Circle({
+            left: h.x,
+            top: h.y,
+            originX: 'center',
+            originY: 'center',
+            radius: hr,
+            fill: '#ffffff',
+            stroke: '#5b8cff',
+            strokeWidth: 1.6 / scale,
+          }),
+        );
+      });
+    }
+    const segments = e.closed ? e.nodes.length : e.nodes.length - 1;
+    for (let i = 0; i < segments; i += 1) {
+      const mid = curveMidpoint(e.nodes, e.closed, i);
+      add(
+        new Circle({
+          left: mid.x,
+          top: mid.y,
+          originX: 'center',
+          originY: 'center',
+          radius: r * 0.6,
+          fill: 'rgba(91,140,255,0.28)',
+          stroke: '#9db8ff',
+          strokeWidth: 1.2 / scale,
+        }),
+      );
+    }
+    e.nodes.forEach((node, i) => {
+      const active = i === e.selected;
+      add(
+        new Circle({
+          left: node.x,
+          top: node.y,
+          originX: 'center',
+          originY: 'center',
+          radius: active ? r * 1.2 : r,
+          fill: active ? '#5b8cff' : '#ffffff',
+          stroke: '#5b8cff',
+          strokeWidth: 1.8 / scale,
+        }),
+      );
+    });
+    this.historyPaused = wasPaused;
+    this.canvas.requestRenderAll();
+  }
+
+  private updateNodePath() {
+    if (!this.nodeEdit) return;
+    const e = this.nodeEdit;
+    const path = e.path;
+    (path as any).curveNodes = e.nodes.map((n) => ({ ...n }));
+    (path as any).curveClosed = e.closed;
+    (path as any)._setPath(curvePathData(e.nodes, e.closed), false);
+    path.set({
+      left: path.pathOffset.x,
+      top: path.pathOffset.y,
+      originX: 'center',
+      originY: 'center',
+      angle: 0,
+      scaleX: 1,
+      scaleY: 1,
+      flipX: false,
+      flipY: false,
+      skewX: 0,
+      skewY: 0,
+    });
+    path.setCoords();
+    this.canvas.requestRenderAll();
+  }
+
+  private nodeThreshold() {
+    return 12 / Math.max(0.05, this.baseScale * this.zoom);
+  }
+
+  private nodeMouseDown(p: XY) {
+    if (!this.nodeEdit) {
+      const found = this.findPathAt(p);
+      if (found) this.beginNodeEdit(found);
+      return;
+    }
+    const e = this.nodeEdit;
+    const th = this.nodeThreshold();
+    if (e.selected >= 0) {
+      const sel = e.nodes[e.selected];
+      if (Math.hypot(p.x - sel.inX, p.y - sel.inY) <= th) {
+        e.drag = { kind: 'in', index: e.selected };
+        return;
+      }
+      if (Math.hypot(p.x - sel.outX, p.y - sel.outY) <= th) {
+        e.drag = { kind: 'out', index: e.selected };
+        return;
+      }
+    }
+    let best = -1;
+    let bestDist = th;
+    e.nodes.forEach((node, i) => {
+      const d = Math.hypot(p.x - node.x, p.y - node.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    if (best >= 0) {
+      e.selected = best;
+      e.drag = { kind: 'anchor', index: best };
+      this.renderNodeControls();
+      return;
+    }
+    const segments = e.closed ? e.nodes.length : e.nodes.length - 1;
+    const midTh = th * 0.92;
+    for (let i = 0; i < segments; i += 1) {
+      const mid = curveMidpoint(e.nodes, e.closed, i);
+      if (Math.hypot(p.x - mid.x, p.y - mid.y) <= midTh) {
+        const res = splitCurveSegment(e.nodes, e.closed, i);
+        e.nodes = res.nodes;
+        e.selected = res.index;
+        e.drag = { kind: 'anchor', index: res.index };
+        this.updateNodePath();
+        this.renderNodeControls();
+        this.onChange();
+        return;
+      }
+    }
+    e.selected = -1;
+    e.drag = null;
+    this.renderNodeControls();
+  }
+
+  private nodeMouseMove(p: XY) {
+    const e = this.nodeEdit;
+    if (!e || !e.drag) return;
+    const node = e.nodes[e.drag.index];
+    if (!node) return;
+    const x = clamp(p.x, 0, this.canvas.width);
+    const y = clamp(p.y, 0, this.canvas.height);
+    if (e.drag.kind === 'anchor') {
+      const dx = x - node.x;
+      const dy = y - node.y;
+      node.x = x;
+      node.y = y;
+      node.inX += dx;
+      node.inY += dy;
+      node.outX += dx;
+      node.outY += dy;
+    } else if (e.drag.kind === 'in') {
+      node.inX = x;
+      node.inY = y;
+    } else {
+      node.outX = x;
+      node.outY = y;
+    }
+    this.updateNodePath();
+    this.renderNodeControls();
+  }
+
+  private nodeMouseUp() {
+    const e = this.nodeEdit;
+    if (!e || !e.drag) return;
+    e.drag = null;
+    this.pushHistory();
+    this.onChange();
+    this.onStatus(`Curve: ${e.nodes.length} nodes${e.closed ? ', closed' : ', open'}.`);
+  }
+
+  private nodeDoubleClick(p: XY) {
+    const e = this.nodeEdit;
+    if (!e) return;
+    const th = this.nodeThreshold() * 0.95;
+    let best = -1;
+    let bestDist = th;
+    e.nodes.forEach((node, i) => {
+      const d = Math.hypot(p.x - node.x, p.y - node.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    if (best >= 0) {
+      e.selected = best;
+      this.deleteSelectedNode();
+    }
+  }
+
+  deleteSelectedNode(): boolean {
+    const e = this.nodeEdit;
+    if (!e) {
+      this.onStatus('Press Nodes and tap a node first.');
+      return false;
+    }
+    if (e.selected < 0) {
+      this.onStatus('Tap a node first, then press Delete node.');
+      return false;
+    }
+    const min = e.closed ? 3 : 2;
+    if (e.nodes.length <= min) {
+      this.onStatus(`A curve needs at least ${min} nodes.`);
+      return false;
+    }
+    e.nodes.splice(e.selected, 1);
+    e.selected = -1;
+    e.drag = null;
+    this.updateNodePath();
+    this.renderNodeControls();
+    this.pushHistory();
+    this.onChange();
+    this.onStatus('Node deleted.');
+    return true;
+  }
+
+  /** Make the handles smooth (rounded) for every node on the edited curve. */
+  smoothCurve(): boolean {
+    const e = this.nodeEdit;
+    if (!e) return false;
+    e.nodes = smoothNodes(e.nodes, e.closed);
+    e.drag = null;
+    this.updateNodePath();
+    this.renderNodeControls();
+    this.pushHistory();
+    this.onChange();
+    this.onStatus('Curve nodes smoothed.');
+    return true;
+  }
+
+  /** Remove the handles so every node becomes a sharp corner. */
+  cornerCurve(): boolean {
+    const e = this.nodeEdit;
+    if (!e) return false;
+    e.nodes = cornerNodes(e.nodes);
+    e.drag = null;
+    this.updateNodePath();
+    this.renderNodeControls();
+    this.pushHistory();
+    this.onChange();
+    this.onStatus('Curve nodes set to corners.');
+    return true;
+  }
+
+  setCurveClosed(closed: boolean): boolean {
+    const e = this.nodeEdit;
+    if (!e) {
+      this.onStatus('Press Nodes to edit a curve first.');
+      return false;
+    }
+    if (closed && e.nodes.length < 3) {
+      this.onStatus('A closed curve needs at least 3 nodes.');
+      return false;
+    }
+    e.closed = closed;
+    this.updateNodePath();
+    this.renderNodeControls();
+    this.pushHistory();
+    this.onChange();
+    this.onStatus(closed ? 'Curve closed.' : 'Curve opened.');
+    return true;
+  }
+
+  finishNodeEdit() {
+    if (this.tool !== 'node' && !this.nodeEdit) return;
+    const target = this.nodeEdit?.path ?? null;
+    const hadEdit = !!this.nodeEdit;
+    this.clearNodeEdit();
+    if (hadEdit) this.pushHistory();
+    if (this.tool !== 'select') this.setTool('select');
+    if (target && this.canvas.getObjects().includes(target)) {
+      this.canvas.setActiveObject(target);
+      this.canvas.requestRenderAll();
+    }
+    this.onChange();
+    this.onStatus('Curve updated. Press Nodes again to keep editing.');
+  }
+
+  curveInfo(): CurveInfo {
+    if (this.nodeEdit) {
+      const e = this.nodeEdit;
+      return { isCurve: true, editing: true, closed: e.closed, nodes: e.nodes.length, selectedNode: e.selected };
+    }
+    const obj = this.single();
+    if (obj instanceof Path) {
+      const nodes = Array.isArray((obj as any).curveNodes) ? ((obj as any).curveNodes as CurveNode[]) : null;
+      return {
+        isCurve: true,
+        editing: false,
+        closed: !!(obj as any).curveClosed,
+        nodes: nodes ? nodes.length : this.nodesFromFabricPath(obj).nodes.length,
+        selectedNode: -1,
+      };
+    }
+    return { isCurve: false, editing: false, closed: false, nodes: 0, selectedNode: -1 };
   }
 
   /* ----------------------------- text ----------------------------- */
@@ -784,6 +1390,17 @@ export class Editor {
       if (obj instanceof IText) obj.set(patch as any);
       obj.setCoords();
     });
+  }
+
+  /** Re-measure text objects after a web font has loaded. */
+  refreshTextMetrics() {
+    this.canvas.getObjects().forEach((obj) => {
+      if (obj instanceof IText) {
+        (obj as any).initDimensions?.();
+        obj.setCoords();
+      }
+    });
+    this.canvas.requestRenderAll();
   }
 
   /* --------------------------- style ops -------------------------- */
@@ -1311,11 +1928,355 @@ export class Editor {
     }
   }
 
+  /* -------------------------- advanced tools ---------------------- */
+
+  /** Blend two selected objects with a number of interpolated steps, grouped into one object. */
+  async blend(stepsInput = 8): Promise<boolean> {
+    this.finishNodeEditIfNeeded();
+    const objs = this.getSelection();
+    if (objs.length !== 2) {
+      this.onStatus('Blend needs exactly two selected objects.');
+      return false;
+    }
+    const steps = clamp(Math.round(stepsInput) || 8, 1, 50);
+    const ordered = this.canvas.getObjects().filter((o) => objs.includes(o));
+    const a = ordered[0];
+    const b = ordered[1];
+    const labelA = this.layerName(a);
+    const labelB = this.layerName(b);
+    const fillA = typeof (a as any).fill === 'string' ? (a as any).fill : null;
+    const fillB = typeof (b as any).fill === 'string' ? (b as any).fill : null;
+    const strokeA = typeof a.stroke === 'string' ? a.stroke : null;
+    const strokeB = typeof b.stroke === 'string' ? b.stroke : null;
+    const twist = ((b.angle ?? 0) - (a.angle ?? 0) + 540) % 360 - 180;
+    const made: FabricObject[] = [];
+    this.historyPaused = true;
+    this.canvas.discardActiveObject();
+    try {
+      for (let i = 1; i <= steps; i += 1) {
+        const t = i / (steps + 1);
+        const clone = await a.clone();
+        clone.set({
+          left: lerp(a.left ?? 0, b.left ?? 0, t),
+          top: lerp(a.top ?? 0, b.top ?? 0, t),
+          angle: (a.angle ?? 0) + twist * t,
+          scaleX: lerp(a.scaleX ?? 1, b.scaleX ?? 1, t),
+          scaleY: lerp(a.scaleY ?? 1, b.scaleY ?? 1, t),
+          skewX: lerp(a.skewX ?? 0, b.skewX ?? 0, t),
+          skewY: lerp(a.skewY ?? 0, b.skewY ?? 0, t),
+          opacity: lerp(a.opacity ?? 1, b.opacity ?? 1, t),
+        });
+        if (a instanceof Rect && b instanceof Rect) {
+          clone.set({
+            width: lerp(a.width ?? 0, b.width ?? 0, t),
+            height: lerp(a.height ?? 0, b.height ?? 0, t),
+            rx: lerp(a.rx ?? 0, b.rx ?? 0, t),
+            ry: lerp(a.ry ?? 0, b.ry ?? 0, t),
+          });
+        } else if (a instanceof Ellipse && b instanceof Ellipse) {
+          clone.set({ rx: lerp(a.rx ?? 0, b.rx ?? 0, t), ry: lerp(a.ry ?? 0, b.ry ?? 0, t) });
+        } else if (a instanceof Circle && b instanceof Circle) {
+          clone.set({ radius: lerp(a.radius ?? 0, b.radius ?? 0, t) });
+        } else if (a instanceof Triangle && b instanceof Triangle) {
+          clone.set({
+            width: lerp(a.width ?? 0, b.width ?? 0, t),
+            height: lerp(a.height ?? 0, b.height ?? 0, t),
+          });
+        }
+        if (fillA && fillB) {
+          (clone as any).set({ fill: mixColor(fillA, fillB, t) });
+        }
+        if (strokeA && strokeB) {
+          clone.set({
+            stroke: mixColor(strokeA, strokeB, t),
+            strokeWidth: lerp(a.strokeWidth ?? 0, b.strokeWidth ?? 0, t),
+          });
+        }
+        (clone as any).layerName = `Blend step ${i}`;
+        (clone as any).locked = false;
+        (clone as any).shadow = null;
+        clone.setCoords();
+        this.canvas.add(clone);
+        made.push(clone);
+      }
+      this.canvas.remove(...made);
+      const group = new Group(made);
+      (group as any).layerName = `Blend — ${steps} steps`;
+      (group as any).locked = false;
+      (group as any).blendInfo = { steps, from: labelA, to: labelB } as BlendInfo;
+      this.canvas.add(group);
+      this.applyInteraction(group, true);
+      this.canvas.setActiveObject(group);
+      group.setCoords();
+    } catch (error) {
+      console.error(error);
+      this.historyPaused = false;
+      this.onStatus('Blend failed for these two objects.');
+      return false;
+    }
+    this.historyPaused = false;
+    this.canvas.requestRenderAll();
+    this.pushHistory();
+    this.onChange();
+    this.onStatus(`Blend created: ${steps} steps between ${labelA} and ${labelB}.`);
+    return true;
+  }
+
+  /** Render one object to a canvas, then warp that canvas with an envelope. */
+  async applyEnvelope(preset: EnvelopePreset, strength = 0.5): Promise<boolean> {
+    this.finishNodeEditIfNeeded();
+    const obj = this.single();
+    if (!obj) {
+      this.onStatus('Select one object to apply an envelope.');
+      return false;
+    }
+    const bounds = obj.getBoundingRect();
+    if (bounds.width < 2 || bounds.height < 2) {
+      this.onStatus('That object is too small to bend.');
+      return false;
+    }
+    const maxSide = Math.max(bounds.width, bounds.height);
+    const renderScale = Math.min(1, 760 / maxSide);
+    const sw = Math.max(12, Math.round(bounds.width * renderScale));
+    const sh = Math.max(12, Math.round(bounds.height * renderScale));
+    const tempEl = document.createElement('canvas');
+    tempEl.width = sw;
+    tempEl.height = sh;
+    const temp = new StaticCanvas(tempEl, {
+      width: sw,
+      height: sh,
+      renderOnAddRemove: false,
+      enableRetinaScaling: false,
+    });
+    try {
+      const label = this.layerName(obj);
+      const clone = await obj.clone();
+      clone.set({
+        left: (obj.left ?? 0) - bounds.left,
+        top: (obj.top ?? 0) - bounds.top,
+        selectable: false,
+        evented: false,
+      });
+      temp.add(clone);
+      temp.renderAll();
+      const warpedCanvas = warpCanvas(temp.lowerCanvasEl, preset, clamp(strength, 0, 1));
+      const url = warpedCanvas.toDataURL('image/png');
+      const img = await FabricImage.fromURL(url);
+      img.set({
+        left: bounds.left,
+        top: bounds.top,
+        originX: 'left',
+        originY: 'top',
+        scaleX: bounds.width / (img.width || 1),
+        scaleY: bounds.height / (img.height || 1),
+        selectable: false,
+        evented: false,
+      });
+      (img as any).layerName = `Envelope ${preset} — ${label}`;
+      (img as any).locked = false;
+      (img as any).envelopeInfo = { preset, strength, source: label };
+      const index = this.canvas.getObjects().indexOf(obj);
+      this.historyPaused = true;
+      this.canvas.discardActiveObject();
+      this.canvas.remove(obj);
+      if (index >= 0) this.canvas.insertAt(index, img);
+      else this.canvas.add(img);
+      this.historyPaused = false;
+      this.applyFlags(img);
+      this.canvas.setActiveObject(img);
+      img.setCoords();
+      this.canvas.requestRenderAll();
+      this.pushHistory();
+      this.onChange();
+      this.onStatus(`Envelope (${preset}) applied. Undo brings the original back.`);
+      return true;
+    } catch (error) {
+      console.error(error);
+      this.historyPaused = false;
+      this.onStatus('Envelope failed for this object.');
+      return false;
+    } finally {
+      void temp.dispose();
+    }
+  }
+
+  /** Fill the selected shape or text with a smooth multi-color mesh. */
+  applyMeshFill(rowsInput: number, colsInput: number, colorsInput: string[]): boolean {
+    this.finishNodeEditIfNeeded();
+    const obj = this.single();
+    if (!obj || obj instanceof FabricImage) {
+      this.onStatus('Select a shape, curve or text object for a mesh fill.');
+      return false;
+    }
+    const rows = clamp(Math.round(rowsInput) || 2, 2, 4);
+    const cols = clamp(Math.round(colsInput) || 2, 2, 4);
+    const colors: string[] = [];
+    for (let i = 0; i < rows * cols; i += 1) colors.push(colorsInput[i] || '#5b8cff');
+    const source = createMeshCanvas(rows, cols, colors);
+    const w = Math.max(1, obj.width || 1);
+    const h = Math.max(1, obj.height || 1);
+    const pattern = new Pattern({
+      source: source as any,
+      repeat: 'no-repeat',
+      patternTransform: [w / source.width, 0, 0, h / source.height, 0, 0] as any,
+    });
+    (obj as any).set({ fill: pattern, meshFill: { rows, cols, colors } as MeshFillState });
+    obj.setCoords();
+    this.canvas.requestRenderAll();
+    this.queueHistory();
+    this.onChange();
+    this.onStatus(`Mesh fill applied (${rows} × ${cols} points).`);
+    return true;
+  }
+
+  getMeshFill(): MeshFillState | null {
+    const obj = this.single();
+    if (!obj) return null;
+    const mesh = (obj as any).meshFill as MeshFillState | undefined;
+    if (mesh && Array.isArray(mesh.colors) && mesh.rows >= 2 && mesh.cols >= 2) {
+      return { rows: mesh.rows, cols: mesh.cols, colors: [...mesh.colors] };
+    }
+    return null;
+  }
+
+  meshPreview(rows: number, cols: number, colors: string[]): string {
+    return createMeshCanvas(rows, cols, colors, 96).toDataURL('image/png');
+  }
+
+  /** Trace the selected photo into editable vector shapes. */
+  async traceSelectedImage(options: TraceOptions): Promise<boolean> {
+    this.finishNodeEditIfNeeded();
+    const img = this.singleImage();
+    if (!img) {
+      this.onStatus('Select one photo on the canvas to trace it.');
+      return false;
+    }
+    try {
+      const label = this.layerName(img);
+      const bounds = img.getBoundingRect();
+      const el = img.getElement() as HTMLImageElement | HTMLCanvasElement;
+      const naturalW =
+        (el as HTMLImageElement).naturalWidth || (el as HTMLCanvasElement).width || img.width || 1;
+      const naturalH =
+        (el as HTMLImageElement).naturalHeight || (el as HTMLCanvasElement).height || img.height || 1;
+      const detail = clamp(Number(options.detail ?? 60), 10, 100);
+      const maxDim = clamp(Math.round(44 + detail * 1.15), 48, 190);
+      const ratio = maxDim / Math.max(naturalW, naturalH);
+      const gw = Math.max(12, Math.round(naturalW * ratio));
+      const gh = Math.max(12, Math.round(naturalH * ratio));
+      const work = document.createElement('canvas');
+      work.width = gw;
+      work.height = gh;
+      const wctx = work.getContext('2d', { willReadFrequently: true })!;
+      wctx.drawImage(el, 0, 0, gw, gh);
+      const imageData = wctx.getImageData(0, 0, gw, gh);
+      const result = traceImageData(imageData, {
+        mode: options.mode,
+        colors: options.colors,
+        foreground: options.foreground,
+        background: options.background,
+      });
+      const paths: FabricObject[] = [];
+      for (const layer of result.layers) {
+        let d = '';
+        for (const loop of layer.loops) {
+          if (loop.length < 3) continue;
+          loop.forEach((pt, i) => {
+            const x = bounds.left + (pt.x / gw) * bounds.width;
+            const y = bounds.top + (pt.y / gh) * bounds.height;
+            d += `${i === 0 ? 'M' : 'L'} ${Math.round(x * 100) / 100} ${Math.round(y * 100) / 100} `;
+          });
+          d += 'Z ';
+        }
+        if (!d) continue;
+        const p = new Path(d, {
+          fill: layer.color,
+          stroke: layer.color,
+          strokeWidth: 0.6,
+          strokeLineJoin: 'round',
+          selectable: false,
+          evented: false,
+          objectCaching: false,
+        });
+        (p as any).locked = false;
+        paths.push(p);
+      }
+      if (!paths.length) {
+        this.onStatus('No shapes found. Try another trace mode or more detail.');
+        return false;
+      }
+      const index = this.canvas.getObjects().indexOf(img);
+      this.historyPaused = true;
+      this.canvas.discardActiveObject();
+      this.canvas.remove(img);
+      paths.forEach((p) => this.canvas.add(p));
+      this.canvas.remove(...paths);
+      const group = new Group(paths);
+      (group as any).layerName = `Trace — ${label}`;
+      (group as any).locked = false;
+      (group as any).traceInfo = { mode: options.mode, detail, colors: options.colors, layers: paths.length };
+      if (index >= 0) this.canvas.insertAt(index, group);
+      else this.canvas.add(group);
+      this.historyPaused = false;
+      this.applyInteraction(group, true);
+      this.canvas.setActiveObject(group);
+      group.setCoords();
+      this.canvas.requestRenderAll();
+      this.pushHistory();
+      this.onChange();
+      const count = paths.reduce((sum, p) => sum + ((p as Path).path?.length ?? 0), 0);
+      this.onStatus(`Photo traced into ${paths.length} vector layer${paths.length === 1 ? '' : 's'} with ${count} path commands.`);
+      return true;
+    } catch (error) {
+      console.error(error);
+      this.historyPaused = false;
+      this.onStatus('Bitmap trace failed. Try a smaller detail value.');
+      return false;
+    }
+  }
+
+  /** The color that the Color panel should show and edit. */
+  activeColor(): ColorTarget {
+    const obj = this.single();
+    if (obj && !(obj instanceof FabricImage)) {
+      const fill = (obj as any).fill;
+      if (typeof fill === 'string' && fill) {
+        const rgb = parseColor(fill);
+        if (rgb) return { hex: rgbToHex(rgb), target: 'fill', label: `${this.layerName(obj)} fill` };
+      }
+      const stroke = (obj as any).stroke;
+      if (typeof stroke === 'string' && stroke) {
+        const rgb = parseColor(stroke);
+        if (rgb) return { hex: rgbToHex(rgb), target: 'stroke', label: `${this.layerName(obj)} stroke` };
+      }
+      return {
+        hex: (this.defaults.fill || '#3B82F6').toUpperCase(),
+        target: 'default',
+        label: typeof fill === 'object' && fill ? 'Gradient or mesh fill' : 'Next shape or text fill',
+      };
+    }
+    return {
+      hex: (this.defaults.fill || '#3B82F6').toUpperCase(),
+      target: 'default',
+      label: obj instanceof FabricImage ? 'Photo selected' : 'Next shape or text fill',
+    };
+  }
+
+  private finishNodeEditIfNeeded() {
+    if (this.tool === 'node' || this.nodeEdit) {
+      const target = this.nodeEdit?.path ?? null;
+      this.clearNodeEdit();
+      this.setTool('select');
+      if (target && this.canvas.getObjects().includes(target)) this.canvas.setActiveObject(target);
+    }
+  }
+
   /* ----------------------------- canvas --------------------------- */
 
   resizeCanvas(w: number, h: number) {
     const width = clamp(Math.round(w) || 1080, 64, 4096);
     const height = clamp(Math.round(h) || 1080, 64, 4096);
+    this.finishNodeEditIfNeeded();
     this.canvas.setDimensions({ width, height });
     this.canvas.requestRenderAll();
     this.fit();
@@ -1334,6 +2295,7 @@ export class Editor {
 
   newDocument() {
     this.historyPaused = true;
+    this.clearNodeEdit();
     this.cancelPen();
     this.clearCrop();
     this.drawing = null;
@@ -1369,6 +2331,7 @@ export class Editor {
     );
     this.canvas.requestRenderAll();
     this.onZoom(this.zoom);
+    if (this.nodeEdit) this.renderNodeControls();
   }
 
   setZoom(zoom: number) {
@@ -1423,7 +2386,8 @@ export class Editor {
     return this.withoutTemps(() =>
       JSON.stringify({
         app: 'PhotoEdit',
-        version: 2,
+        appVersion: APP_VERSION,
+        version: 3,
         width: this.canvas.width,
         height: this.canvas.height,
         canvas: this.canvas.toJSON(),
@@ -1437,6 +2401,7 @@ export class Editor {
       if (!data || typeof data !== 'object' || !data.canvas) throw new Error('Invalid project file');
       this.historyPaused = true;
       this.restoring = true;
+      this.clearNodeEdit();
       this.cancelPen();
       this.clearCrop();
       this.drawing = null;
@@ -1484,14 +2449,18 @@ export class Editor {
 
   layerBadge(obj: FabricObject): string {
     if (obj instanceof IText) return 'T';
-    if (obj instanceof FabricImage) return 'IMG';
-    if (obj instanceof Group && !(obj instanceof ActiveSelection)) return 'GRP';
+    if (obj instanceof FabricImage) return (obj as any).envelopeInfo ? 'ENV' : 'IMG';
+    if (obj instanceof Group && !(obj instanceof ActiveSelection)) {
+      if ((obj as any).blendInfo) return 'BLEND';
+      if ((obj as any).traceInfo) return 'TRACE';
+      return 'GRP';
+    }
     if (obj instanceof Rect) return 'RECT';
     if (obj instanceof Ellipse) return 'ELL';
     if (obj instanceof Triangle) return 'TRI';
     if (obj instanceof Line) return 'LINE';
     if (obj instanceof Polygon) return 'STAR';
-    if (obj instanceof Path) return 'PATH';
+    if (obj instanceof Path) return Array.isArray((obj as any).curveNodes) ? 'CURVE' : 'PATH';
     return 'OBJ';
   }
 

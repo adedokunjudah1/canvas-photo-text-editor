@@ -1,12 +1,15 @@
 {
   "name": "canvas-photo-text-editor",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3001",
+    "predev": "python3 scripts/fetch-fonts.py",
     "build": "tsc --noEmit && vite build",
+    "prebuild": "python3 scripts/fetch-fonts.py",
     "preview": "vite preview --host 0.0.0.0 --port 3001",
+    "fonts": "python3 scripts/fetch-fonts.py",
     "android:sync": "npm run build && cap sync android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug"
   },

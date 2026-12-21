@@ -3,9 +3,15 @@ name: Build Android APK
 on:
   push:
     branches: [main, master]
+    tags:
+      - 'v*'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-apk:
@@ -45,8 +51,15 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Download the bundled fonts
+        run: python3 scripts/fetch-fonts.py
+
       - name: Build the web app
         run: npm run build
+
+      - name: Show the app version
+        run: |
+          node -e "const p=require('./package.json'); console.log('PhotoEdit', p.version)"
 
       - name: Create the Android project
         run: |
@@ -58,6 +71,27 @@ jobs:
 
       - name: Copy the web app into the Android project
         run: npx cap sync android
+
+      - name: Set the app version for Android
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          CODE=$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(Number); a*10000+b*100+c")
+          python3 - "$VERSION" "$CODE" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          version, code = sys.argv[1], sys.argv[2]
+          path = pathlib.Path("android/app/build.gradle")
+          text = path.read_text()
+          text, n1 = re.subn(r'versionName\s+"[^"]*"', 'versionName "%s"' % version, text)
+          text, n2 = re.subn(r'versionCode\s+\d+', 'versionCode %s' % code, text)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit("Could not set the app version (versionName matches=%d, versionCode matches=%d)." % (n1, n2))
+          path.write_text(text)
+          print("Android versionName=%s versionCode=%s" % (version, code))
+          PY
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Allow portrait and landscape
         run: |
@@ -193,3 +227,73 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release with direct APK downloads
+    needs: build-apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Check that the tag matches the app version
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "v$PKG_VERSION" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION."
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches app version $PKG_VERSION."
+
+      - name: Download the debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: photoedit-debug-apk
+          path: release-files
+
+      - name: Download the release APK
+        uses: actions/download-artifact@v4
+        with:
+          name: photoedit-release-apk
+          path: release-files
+
+      - name: Rename the APK files
+        run: |
+          cd release-files
+          ls -l
+          mv app-debug.apk "PhotoEdit-${GITHUB_REF_NAME}-debug.apk"
+          mv app-release.apk "PhotoEdit-${GITHUB_REF_NAME}-release.apk"
+          ls -l
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: PhotoEdit ${{ github.ref_name }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          body: |
+            ## PhotoEdit ${{ github.ref_name }}
+
+            Direct APK downloads. No GitHub sign-in is needed.
+
+            - **PhotoEdit-${{ github.ref_name }}-release.apk** — signed release build for normal use. Install this APK.
+            - **PhotoEdit-${{ github.ref_name }}-debug.apk** — debug build with the fixed debug key.
+
+            ### What is new in 2.0.0
+            - **Curves with editable nodes**: add, move, and delete nodes. Drag handles. Smooth or corner nodes.
+            - **Blend**: add steps between two objects.
+            - **Envelope**: bend text, shapes, curves, and groups.
+            - **Mesh fill**: blended multi-color fill with 2x2 to 4x4 color points.
+            - **Bitmap trace**: turn a photo into vector shapes. Use silhouette, outline, or colors.
+            - **Color management**: CMYK editor, CMYK gamut fit, and soft proof previews.
+            - **175 more fonts**: included in the APK for offline use.
+            - **Version 2.0.0**: shown in the app and in the APK.
+
+            The release APK uses the project release key. The debug APK uses the fixed debug key. Keep both APKs if you test updates.
+          files: |
+            release-files/PhotoEdit-${{ github.ref_name }}-debug.apk
+            release-files/PhotoEdit-${{ github.ref_name }}-release.apk
