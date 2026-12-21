@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build installable APK
+    name: Build and publish Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -139,8 +139,8 @@ jobs:
                       if (releaseStorePath) {
                           storeFile file(releaseStorePath)
                           storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                          keyAlias System.getenv("ANDROID_KEY_ALIAS")
-                          keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                          keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "canvas-editor-release"
+                          keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
                       }
                   }
                   debug {
@@ -174,14 +174,6 @@ jobs:
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
           "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk \
             | grep -E "SHA-1 digest|SHA-256 digest|DN"
-
-      - name: Upload the debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: photoedit-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
 
       - name: Check the release signing secrets
         env:
@@ -220,26 +212,8 @@ jobs:
           "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk \
             | grep -E "SHA-1 digest|SHA-256 digest|DN"
 
-      - name: Upload the release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: photoedit-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-          retention-days: 30
-
-  publish-release:
-    name: Publish GitHub Release with direct APK downloads
-    needs: build-apk
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@v4
-
       - name: Check that the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
           if [ "v$PKG_VERSION" != "$GITHUB_REF_NAME" ]; then
@@ -248,27 +222,16 @@ jobs:
           fi
           echo "Tag $GITHUB_REF_NAME matches app version $PKG_VERSION."
 
-      - name: Download the debug APK
-        uses: actions/download-artifact@v4
-        with:
-          name: photoedit-debug-apk
-          path: release-files
-
-      - name: Download the release APK
-        uses: actions/download-artifact@v4
-        with:
-          name: photoedit-release-apk
-          path: release-files
-
       - name: Rename the APK files
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          cd release-files
-          ls -l
-          mv app-debug.apk "PhotoEdit-${GITHUB_REF_NAME}-debug.apk"
-          mv app-release.apk "PhotoEdit-${GITHUB_REF_NAME}-release.apk"
-          ls -l
+          mkdir -p release-files
+          mv android/app/build/outputs/apk/debug/app-debug.apk release-files/PhotoEdit-${GITHUB_REF_NAME}-debug.apk
+          mv android/app/build/outputs/apk/release/app-release.apk release-files/PhotoEdit-${GITHUB_REF_NAME}-release.apk
+          ls -l release-files
 
       - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
